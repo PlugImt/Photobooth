@@ -36,10 +36,11 @@ class FrameStorage @Inject constructor(
     @IoDispatcher private val io: CoroutineDispatcher,
 ) {
     /** Copies a picked image into [framesDir] after checking that it really is a PNG. */
-    suspend fun import(framesDir: File, config: EventLayoutConfigEntity, uri: Uri): Result<File> = withContext(io) {
+    suspend fun import(framesDir: File, config: EventLayoutConfigEntity, uri: Uri, overlay: Boolean = false): Result<File> = withContext(io) {
         runCatching {
             framesDir.mkdirs()
-            val target = File(framesDir, "${config.layoutType.name}_${System.currentTimeMillis()}.png")
+            val kind = if (overlay) "_overlay" else ""
+            val target = File(framesDir, "${config.layoutType.name}${kind}_${System.currentTimeMillis()}.png")
             val input = context.contentResolver.openInputStream(uri) ?: throw IOException("Cannot open the selected file")
             input.use { src -> FileOutputStream(target).use { out -> src.copyTo(out) } }
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }

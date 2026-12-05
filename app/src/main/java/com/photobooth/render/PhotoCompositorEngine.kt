@@ -45,8 +45,8 @@ class PrintRender(
 )
 
 /**
- * Renders a layout exactly as it prints: background, the PNG frame, then the photos centre-cropped into the
- * (calibrated) slots.
+ * Renders a layout exactly as it prints: background, the PNG frame, the photos centre-cropped into the
+ * (calibrated) slots, then the PNG overlay.
  *
  * Slot photos are decoded one at a time, each with a timeout: this tablet's hardware JPEG decoder service hung
  * for good once under four concurrent decodes, which would freeze the booth on the "preparing" screen.
@@ -57,7 +57,8 @@ class PhotoCompositorEngine @Inject constructor(
 ) {
     private val decodePool = Executors.newCachedThreadPool { r -> Thread(r, "compositor-decode").apply { isDaemon = true } }
 
-    private var cachedImage: CachedBitmap? = null
+    /** Frame, background and overlay of the layout being rendered, so each is decoded once per layout. */
+    private val cachedImages = ArrayDeque<CachedBitmap>()
 
     private class CachedBitmap(val key: String, val bitmap: Bitmap)
 
@@ -196,6 +197,11 @@ class PhotoCompositorEngine @Inject constructor(
                 canvas.restore()
             }
 
+            // The overlay sits over the photos (stickers, borders cutting into them).
+            config.overlayPngPath?.let { path ->
+                loadScaled(path, outW)?.let { canvas.drawBitmap(it, null, RectF(0f, 0f, outW.toFloat(), outH.toFloat()), paint) }
+            }
+
             if (showGuides) drawGuides(canvas, config, outW, outH)
         } finally {
             decoded.values.forEach { it?.recycle() }
@@ -247,7 +253,7 @@ class PhotoCompositorEngine @Inject constructor(
         canvas.drawRect(zone.x * sx, zone.y * sy, (zone.x + zone.width) * sx, (zone.y + zone.height) * sy, dashed)
     }
 
-    /** Frame/background decoded no larger than needed for [targetWidth]; the most recent one is cached. */
+    /** Frame/background/overlay decoded no larger than needed for [targetWidth]; the most recent ones are cached. */
     private fun loadScaled(path: String, targetWidth: Int): Bitmap? {
         val file = File(path)
         if (!file.isFile) return null
@@ -257,11 +263,12 @@ class PhotoCompositorEngine @Inject constructor(
         var sample = 1
         while (bounds.outWidth / (sample * 2) >= targetWidth) sample *= 2
         val key = "$path:${file.lastModified()}:$sample"
-        cachedImage?.takeIf { it.key == key && !it.bitmap.isRecycled }?.let { return it.bitmap }
+        cachedImages.firstOrNull { it.key == key && !it.bitmap.isRecycled }?.let { return it.bitmap }
         val bitmap = BitmapFactory.decodeFile(
             path, BitmapFactory.Options().apply { inSampleSize = sample; inPreferredConfig = Bitmap.Config.ARGB_8888 },
         ) ?: return null
-        cachedImage = CachedBitmap(key, bitmap)
+        cachedImages.addFirst(CachedBitmap(key, bitmap))
+        while (cachedImages.size > MAX_CACHED_IMAGES) cachedImages.removeLast()
         return bitmap
     }
 
@@ -283,5 +290,6 @@ class PhotoCompositorEngine @Inject constructor(
         const val JPEG_QUALITY = 98
         const val DECODE_TIMEOUT_S = 10L
         const val PRINT_DPI = 300
+        const val MAX_CACHED_IMAGES = 3
     }
 }

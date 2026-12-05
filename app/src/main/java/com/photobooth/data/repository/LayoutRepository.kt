@@ -5,6 +5,7 @@ import com.photobooth.data.db.entity.EventLayoutConfigEntity
 import com.photobooth.domain.layout.DefaultLayoutPresets
 import com.photobooth.domain.model.LayoutType
 import com.photobooth.domain.model.PhotoAspect
+import com.photobooth.domain.model.SlotAdjustment
 import kotlinx.coroutines.flow.Flow
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -52,6 +53,23 @@ class LayoutRepository @Inject constructor(
     suspend fun setFramePath(eventId: String, type: LayoutType, path: String?) {
         val current = dao.get(eventId, type) ?: return
         dao.update(current.copy(customFramePngPath = path))
+    }
+
+    suspend fun setOverlayPath(eventId: String, type: LayoutType, path: String?) {
+        val current = dao.get(eventId, type) ?: return
+        dao.update(current.copy(overlayPngPath = path))
+    }
+
+    /** Replaces one slot's correction; a neutral one removes it. */
+    suspend fun setSlotAdjustment(eventId: String, type: LayoutType, adjustment: SlotAdjustment) {
+        val current = dao.get(eventId, type) ?: return
+        val others = current.slotAdjustments.filter { it.slot != adjustment.slot }
+        dao.update(current.copy(slotAdjustments = if (adjustment.isNeutral) others else others + adjustment))
+    }
+
+    suspend fun clearSlotAdjustments(eventId: String, type: LayoutType) {
+        val current = dao.get(eventId, type) ?: return
+        dao.update(current.copy(slotAdjustments = emptyList()))
     }
 
     /** A frame from the Transat server (or its removal there, with null): [sha256] is what the server holds. */

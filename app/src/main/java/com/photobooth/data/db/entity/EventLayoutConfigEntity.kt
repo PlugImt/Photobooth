@@ -3,10 +3,12 @@ package com.photobooth.data.db.entity
 import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.ForeignKey
+import com.photobooth.domain.layout.withAdjustments
 import com.photobooth.domain.layout.withCalibration
 import com.photobooth.domain.model.LayoutType
 import com.photobooth.domain.model.Orientation
 import com.photobooth.domain.model.PhotoSlot
+import com.photobooth.domain.model.SlotAdjustment
 
 @Entity(
     tableName = "event_layout_configs",
@@ -38,6 +40,10 @@ data class EventLayoutConfigEntity(
     @ColumnInfo(defaultValue = "0") val slotOffsetYPx: Int = 0,
     /** SHA-256 of the frame downloaded from the Transat server; null when the frame (if any) was set on the tablet. */
     val remoteFrameSha256: String? = null,
+    /** Transparent PNG at canvas resolution, stored in the event's Frames folder and drawn over the photos. */
+    val overlayPngPath: String? = null,
+    /** Per-slot corrections applied after the layout-wide calibration. */
+    @ColumnInfo(defaultValue = "[]") val slotAdjustments: List<SlotAdjustment> = emptyList(),
 ) {
     /** One slot per shot the guest takes (the first slot showing it); previews use its shape. */
     fun captureSlots(): List<PhotoSlot> {
@@ -48,7 +54,10 @@ data class EventLayoutConfigEntity(
 
     val photoCount: Int get() = photoSlots.withIndex().map { (i, slot) -> slot.sourceIndex ?: i }.distinct().size
 
-    /** Slots with calibration applied; this is what previews and the compositor must use. */
+    /** Slots with calibration and per-slot corrections applied; this is what previews and the compositor must use. */
     fun effectiveSlots(): List<PhotoSlot> =
         photoSlots.withCalibration(canvasWidthPx, canvasHeightPx, slotPaddingPx, slotOffsetXPx, slotOffsetYPx)
+            .withAdjustments(canvasWidthPx, canvasHeightPx, slotAdjustments)
+
+    fun adjustmentOf(slot: Int): SlotAdjustment = slotAdjustments.firstOrNull { it.slot == slot } ?: SlotAdjustment(slot)
 }

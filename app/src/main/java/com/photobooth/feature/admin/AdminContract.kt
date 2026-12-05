@@ -70,6 +70,11 @@ sealed interface AdminIntent {
     data class RemoveFrame(val type: LayoutType) : AdminIntent
     data class SetCalibration(val type: LayoutType, val paddingPx: Int, val offsetXPx: Int, val offsetYPx: Int) : AdminIntent
     data class SetBackgroundColor(val type: LayoutType, val hex: String) : AdminIntent
+    /** PNG drawn over the photos of this layout. */
+    data class ImportOverlay(val type: LayoutType, val uri: Uri) : AdminIntent
+    data class RemoveOverlay(val type: LayoutType) : AdminIntent
+    data class SetSlotAdjustment(val type: LayoutType, val adjustment: com.photobooth.domain.model.SlotAdjustment) : AdminIntent
+    data class ResetSlotAdjustments(val type: LayoutType) : AdminIntent
 
     data class SetKioskMode(val enabled: Boolean) : AdminIntent
     data class SetKeepScreenOn(val enabled: Boolean) : AdminIntent

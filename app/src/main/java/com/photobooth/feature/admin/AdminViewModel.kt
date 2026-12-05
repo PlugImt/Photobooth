@@ -164,6 +164,13 @@ class AdminViewModel @Inject constructor(
             is AdminIntent.SetCalibration ->
                 withActiveEvent { layouts.setCalibration(it.id, intent.type, intent.paddingPx, intent.offsetXPx, intent.offsetYPx) }
             is AdminIntent.SetBackgroundColor -> withActiveEvent { layouts.setBackgroundColor(it.id, intent.type, intent.hex) }
+            is AdminIntent.ImportOverlay -> importOverlay(intent)
+            is AdminIntent.RemoveOverlay -> withActiveEvent { e ->
+                layouts.get(e.id, intent.type)?.let { frames.delete(it.overlayPngPath) }
+                layouts.setOverlayPath(e.id, intent.type, null)
+            }
+            is AdminIntent.SetSlotAdjustment -> withActiveEvent { layouts.setSlotAdjustment(it.id, intent.type, intent.adjustment) }
+            is AdminIntent.ResetSlotAdjustments -> withActiveEvent { layouts.clearSlotAdjustments(it.id, intent.type) }
 
             is AdminIntent.SetKioskMode -> launch { settingsRepository.setKioskMode(intent.enabled) }
             is AdminIntent.SetKeepScreenOn -> launch { settingsRepository.setKeepScreenOn(intent.enabled) }
@@ -245,6 +252,17 @@ class AdminViewModel @Inject constructor(
                 post("Frame applied to ${intent.type.name}")
             }
             .onFailure { post("Frame import failed: ${it.message}") }
+    }
+
+    private fun importOverlay(intent: AdminIntent.ImportOverlay) = withActiveEvent { event ->
+        val config = layouts.get(event.id, intent.type) ?: return@withActiveEvent
+        frames.import(storage.subfolder(event, EventStorage.FRAMES), config, intent.uri, overlay = true)
+            .onSuccess { file ->
+                frames.delete(config.overlayPngPath)
+                layouts.setOverlayPath(event.id, intent.type, file.absolutePath)
+                post("Overlay applied to ${intent.type.name}")
+            }
+            .onFailure { post("Overlay import failed: ${it.message}") }
     }
 
     private fun generateTestFrame(type: com.photobooth.domain.model.LayoutType) = withActiveEvent { event ->

@@ -24,6 +24,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -47,7 +48,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
@@ -58,6 +65,7 @@ import com.photobooth.domain.model.LayoutType
 import com.photobooth.domain.layout.DefaultLayoutPresets
 import com.photobooth.domain.model.Orientation
 import com.photobooth.domain.model.PhotoAspect
+import com.photobooth.domain.model.SlotAdjustment
 import com.photobooth.feature.booth.frenchTitle
 import com.photobooth.share.FrameLinkState
 import com.photobooth.share.QrCodes
@@ -157,7 +165,10 @@ private fun LayoutCard(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            OutlinedButton(onClick = onConfigure, modifier = Modifier.fillMaxWidth()) { Text("Frame & calibration") }
+            if (cfg.overlayPngPath != null) {
+                Text("Overlay: ${File(cfg.overlayPngPath).name}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            OutlinedButton(onClick = onConfigure, modifier = Modifier.fillMaxWidth()) { Text("Frame, overlay & calibration") }
         }
     }
 }
@@ -196,7 +207,24 @@ fun FrameConfiguratorDialog(
     var padding by remember(cfg.slotPaddingPx) { mutableIntStateOf(cfg.slotPaddingPx) }
     var offsetX by remember(cfg.slotOffsetXPx) { mutableIntStateOf(cfg.slotOffsetXPx) }
     var offsetY by remember(cfg.slotOffsetYPx) { mutableIntStateOf(cfg.slotOffsetYPx) }
-    val draft = cfg.copy(slotPaddingPx = padding, slotOffsetXPx = offsetX, slotOffsetYPx = offsetY)
+    var selectedSlot by remember { mutableIntStateOf(0) }
+    var slotDraft by remember(cfg.slotAdjustments, selectedSlot) { mutableStateOf(cfg.adjustmentOf(selectedSlot)) }
+    val draft = cfg.copy(
+        slotPaddingPx = padding,
+        slotOffsetXPx = offsetX,
+        slotOffsetYPx = offsetY,
+        slotAdjustments = cfg.slotAdjustments.filter { it.slot != selectedSlot } + slotDraft,
+    )
+    val overlayPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+        if (uri != null) onIntent(AdminIntent.ImportOverlay(cfg.layoutType, uri))
+    }
+    val overlayDimensions by produceState<Pair<Int, Int>?>(null, cfg.overlayPngPath) {
+        value = cfg.overlayPngPath?.let { frameSize(it) }
+    }
+    fun commitSlot(a: SlotAdjustment) {
+        slotDraft = a
+        onIntent(AdminIntent.SetSlotAdjustment(cfg.layoutType, a))
+    }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         if (uri != null) onIntent(AdminIntent.ImportFrame(cfg.layoutType, uri))
@@ -212,13 +240,38 @@ fun FrameConfiguratorDialog(
         Surface(Modifier.fillMaxSize(0.96f), shape = RoundedCornerShape(24.dp), tonalElevation = 6.dp) {
             Row(Modifier.fillMaxSize().padding(24.dp), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
                 Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.Center) {
-                    LayoutPreview(
-                        config = draft,
-                        renderWidthPx = if (ratio < 1f) 900 else 1200,
-                        showGuides = showGuides,
-                        render = render,
-                        modifier = Modifier.aspectRatio(ratio),
-                    )
+                    val slots = draft.effectiveSlots()
+                    Box(
+                        Modifier.aspectRatio(ratio).pointerInput(slots) {
+                            detectTapGestures { tap ->
+                                val x = tap.x / size.width
+                                val y = tap.y / size.height
+                                // The smallest slot under the finger wins (overlapping mosaics).
+                                slots.withIndex()
+                                    .filter { (_, s) -> x in s.x..(s.x + s.width) && y in s.y..(s.y + s.height) }
+                                    .minByOrNull { (_, s) -> s.width * s.height }
+                                    ?.let { selectedSlot = it.index }
+                            }
+                        },
+                    ) {
+                        LayoutPreview(
+                            config = draft,
+                            renderWidthPx = if (ratio < 1f) 900 else 1200,
+                            showGuides = showGuides,
+                            render = render,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                        slots.getOrNull(selectedSlot)?.let { s ->
+                            Canvas(Modifier.fillMaxSize()) {
+                                drawRect(
+                                    color = Color(0xFFFFD60A),
+                                    topLeft = Offset(s.x * size.width, s.y * size.height),
+                                    size = Size(s.width * size.width, s.height * size.height),
+                                    style = Stroke(width = 3.dp.toPx()),
+                                )
+                            }
+                        }
+                    }
                 }
                 Column(
                     Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState()),
@@ -260,6 +313,31 @@ fun FrameConfiguratorDialog(
                         }
                     }
 
+                    SectionCard("Overlay") {
+                        val path = cfg.overlayPngPath
+                        Text(
+                            "PNG drawn over the photos (stickers, borders cutting into them, logos on a photo). Its transparent areas let the photos show through. Same size as the frame: ${cfg.canvasWidthPx}×${cfg.canvasHeightPx}px.",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        Text(
+                            if (path == null) "No overlay." else "${File(path).name}" + (overlayDimensions?.let { " (${it.first}×${it.second})" } ?: ""),
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        overlayDimensions?.let { (w, h) ->
+                            if (w != cfg.canvasWidthPx || h != cfg.canvasHeightPx) {
+                                Text(
+                                    "Expected ${cfg.canvasWidthPx}×${cfg.canvasHeightPx}px; the overlay will be stretched to fit.",
+                                    color = MaterialTheme.colorScheme.error,
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            PrimaryAction("Pick PNG…") { overlayPicker.launch("image/png") }
+                            if (path != null) TextButton(onClick = { onIntent(AdminIntent.RemoveOverlay(cfg.layoutType)) }) { Text("Remove") }
+                        }
+                    }
+
                     SectionCard("Slot calibration") {
                         SwitchRow("Show slot guides", "Pink outlines mark where photos land", showGuides) { showGuides = it }
                         CalibrationRow("Padding (inset)", padding, -40..120, { padding = it }, ::commit)
@@ -271,6 +349,35 @@ fun FrameConfiguratorDialog(
                             offsetY = 0
                             onIntent(AdminIntent.SetCalibration(cfg.layoutType, 0, 0, 0))
                         }) { Text("Reset calibration") }
+                    }
+
+                    SectionCard("Adjust each photo") {
+                        Text(
+                            "Fine-tunes one photo on top of the calibration above. Tap a photo on the preview or pick it below; the yellow outline shows which one you are moving.",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            cfg.photoSlots.forEachIndexed { i, slot ->
+                                val adjusted = !cfg.adjustmentOf(i).isNeutral
+                                FilterChip(
+                                    selected = i == selectedSlot,
+                                    onClick = { selectedSlot = i },
+                                    label = { Text("${i + 1}" + (if (slot.sourceIndex != null && slot.sourceIndex != i) " (shot ${slot.sourceIndex + 1})" else "") + if (adjusted) " •" else "") },
+                                )
+                            }
+                        }
+                        AdjustRow("Size", slotDraft.sizePx, -150..150, { slotDraft = slotDraft.copy(sizePx = it) }, { commitSlot(slotDraft) })
+                        AdjustRow("Shift X", slotDraft.offsetXPx, -150..150, { slotDraft = slotDraft.copy(offsetXPx = it) }, { commitSlot(slotDraft) })
+                        AdjustRow("Shift Y", slotDraft.offsetYPx, -150..150, { slotDraft = slotDraft.copy(offsetYPx = it) }, { commitSlot(slotDraft) })
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = { commitSlot(SlotAdjustment(selectedSlot)) }) { Text("Reset photo ${selectedSlot + 1}") }
+                            if (cfg.slotAdjustments.isNotEmpty()) {
+                                TextButton(onClick = {
+                                    slotDraft = SlotAdjustment(selectedSlot)
+                                    onIntent(AdminIntent.ResetSlotAdjustments(cfg.layoutType))
+                                }) { Text("Reset all photos") }
+                            }
+                        }
                     }
 
                     SectionCard("Background colour") {
@@ -303,6 +410,25 @@ private fun CalibrationRow(label: String, value: Int, range: IntRange, onChange:
         Row(Modifier.fillMaxWidth()) {
             Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
             Text("$value px", style = MaterialTheme.typography.titleMedium)
+        }
+        Slider(
+            value = value.toFloat(),
+            onValueChange = { onChange(it.roundToInt()) },
+            onValueChangeFinished = onFinished,
+            valueRange = range.first.toFloat()..range.last.toFloat(),
+        )
+    }
+}
+
+/** A slider with −/+ buttons for pixel-precise nudges; every change is saved. */
+@Composable
+private fun AdjustRow(label: String, value: Int, range: IntRange, onChange: (Int) -> Unit, onFinished: () -> Unit) {
+    Column {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+            TextButton(onClick = { onChange((value - 1).coerceIn(range)); onFinished() }) { Text("−") }
+            Text("$value px", style = MaterialTheme.typography.titleMedium)
+            TextButton(onClick = { onChange((value + 1).coerceIn(range)); onFinished() }) { Text("+") }
         }
         Slider(
             value = value.toFloat(),
