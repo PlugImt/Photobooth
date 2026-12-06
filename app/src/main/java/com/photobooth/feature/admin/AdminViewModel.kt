@@ -67,6 +67,7 @@ class AdminViewModel @Inject constructor(
     private val dnp: DnpPrinterLink,
     private val uploads: UploadManager,
     private val frameReceiver: FrameReceiver,
+    private val designImporter: com.photobooth.share.DesignImporter,
 ) : ViewModel() {
 
     private data class Local(val tab: AdminTab = AdminTab.DASHBOARD, val message: String? = null, val selfTest: SelfTestState = SelfTestState.Idle)
@@ -123,6 +124,9 @@ class AdminViewModel @Inject constructor(
     val frameLink: StateFlow<FrameLinkState> = frameReceiver.state
     private var frameLinkJob: Job? = null
 
+    private val _designImport = MutableStateFlow<DesignImportState>(DesignImportState.Idle)
+    val designImport: StateFlow<DesignImportState> = _designImport
+
     fun onIntent(intent: AdminIntent) {
         when (intent) {
             is AdminIntent.SelectTab -> {
@@ -171,6 +175,25 @@ class AdminViewModel @Inject constructor(
             }
             is AdminIntent.SetSlotAdjustment -> withActiveEvent { layouts.setSlotAdjustment(it.id, intent.type, intent.adjustment) }
             is AdminIntent.ResetSlotAdjustments -> withActiveEvent { layouts.clearSlotAdjustments(it.id, intent.type) }
+            is AdminIntent.ImportDesign -> if (_designImport.value != DesignImportState.Running) launch {
+                val event = events.getActive() ?: return@launch run { _designImport.value = DesignImportState.Failed("Crée ou choisis d'abord un événement.") }
+                _designImport.value = DesignImportState.Running
+                _designImport.value = designImporter.import(event, intent.code, intent.exclusive).fold(
+                    onSuccess = { r ->
+                        val photos = "${r.photoCount} photo${if (r.photoCount > 1) "s" else ""}"
+                        DesignImportState.Done(
+                            if (r.updated) "« ${r.name} » mis à jour ($photos)."
+                            else "« ${r.name} » ajouté à l'événement ($photos)" + if (intent.exclusive) ", seul collage proposé aux invités." else ".",
+                        )
+                    },
+                    onFailure = { DesignImportState.Failed(it.message ?: "Import impossible") },
+                )
+            }
+            is AdminIntent.RemoveDesign -> withActiveEvent { e ->
+                designImporter.remove(e, intent.type)
+                post("Collage retiré de l'événement")
+            }
+            AdminIntent.DismissDesignImport -> _designImport.value = DesignImportState.Idle
 
             is AdminIntent.SetKioskMode -> launch { settingsRepository.setKioskMode(intent.enabled) }
             is AdminIntent.SetKeepScreenOn -> launch { settingsRepository.setKeepScreenOn(intent.enabled) }

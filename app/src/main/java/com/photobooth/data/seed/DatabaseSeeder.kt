@@ -58,8 +58,9 @@ class DatabaseSeeder @Inject constructor(
         val active = events.getActive() ?: error("No active event after seeding")
         val configs = layouts.getForEvent(active.id)
         val problems = buildList {
-            if (configs.size != LayoutType.entries.size) add("expected ${LayoutType.entries.size} layouts, found ${configs.size}")
-            configs.forEach { c ->
+            val builtIn = configs.count { !it.layoutType.isCustom }
+            if (builtIn != LayoutType.builtIn.size) add("expected ${LayoutType.builtIn.size} layouts, found $builtIn")
+            configs.filterNot { it.layoutType.isCustom }.forEach { c ->
                 if (c.photoSlots.size != c.layoutType.slotCount) add("${c.layoutType}: ${c.photoSlots.size} slots")
             }
         }

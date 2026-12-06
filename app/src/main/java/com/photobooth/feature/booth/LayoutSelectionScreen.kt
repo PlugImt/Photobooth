@@ -64,7 +64,7 @@ fun LayoutSelectionScreen(state: BoothUiState, onSelect: (LayoutType) -> Unit, o
                                 Spacer(Modifier.weight(1f))
                             } else {
                                 LayoutCard(
-                                    title = cfg.layoutType.frenchTitle(),
+                                    title = cfg.title,
                                     subtitle = "${cfg.photoCount} photo${if (cfg.photoCount > 1) "s" else ""}",
                                     preview = state.layoutPreviews[cfg.layoutType],
                                     onClick = { onSelect(cfg.layoutType) },

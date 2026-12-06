@@ -1,6 +1,7 @@
 package com.photobooth.data.db
 
 import androidx.room.TypeConverter
+import com.photobooth.domain.model.CustomDesign
 import com.photobooth.domain.model.PhotoSlot
 import com.photobooth.domain.model.SlotAdjustment
 import kotlinx.serialization.builtins.ListSerializer
@@ -18,6 +19,12 @@ class Converters {
 
     @TypeConverter
     fun jsonToAdjustments(value: String): List<SlotAdjustment> = SlotJson.decodeAdjustments(value)
+
+    @TypeConverter
+    fun designToJson(design: CustomDesign?): String? = design?.let(SlotJson::encodeDesign)
+
+    @TypeConverter
+    fun jsonToDesign(value: String?): CustomDesign? = value?.let(SlotJson::decodeDesign)
 }
 
 // Kept out of Converters: KSP cannot resolve the plugin-generated serializer() in member signatures.
@@ -35,4 +42,8 @@ private object SlotJson {
 
     fun decodeAdjustments(value: String): List<SlotAdjustment> =
         runCatching { json.decodeFromString(ListSerializer(SlotAdjustment.serializer()), value) }.getOrDefault(emptyList())
+
+    fun encodeDesign(design: CustomDesign): String = json.encodeToString(CustomDesign.serializer(), design)
+
+    fun decodeDesign(value: String): CustomDesign? = runCatching { json.decodeFromString(CustomDesign.serializer(), value) }.getOrNull()
 }

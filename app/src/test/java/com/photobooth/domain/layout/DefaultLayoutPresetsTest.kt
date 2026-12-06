@@ -19,6 +19,7 @@ class DefaultLayoutPresetsTest {
             listOf(
                 "LANDSCAPE_SINGLE", "PORTRAIT_SINGLE", "LANDSCAPE_DOUBLE", "PORTRAIT_TRIPLE", "GRID_2X2", "MOSAIC_6_SQUARE",
                 "LANDSCAPE_BANNER", "PORTRAIT_DUO", "LANDSCAPE_HERO_SIDE", "PORTRAIT_HERO_THREE", "STRIP_DOUBLE_3", "STRIP_DOUBLE_4",
+                "CUSTOM_1", "CUSTOM_2", "CUSTOM_3", "CUSTOM_4", "CUSTOM_5", "CUSTOM_6",
             ),
             LayoutType.entries.map { it.name },
         )

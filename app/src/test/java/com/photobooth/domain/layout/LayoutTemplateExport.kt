@@ -23,7 +23,7 @@ class LayoutTemplateExport {
         val out = System.getenv("LAYOUT_TEMPLATES_OUT")
         assumeTrue("LAYOUT_TEMPLATES_OUT not set", !out.isNullOrBlank())
         val lines = PhotoAspect.entries.flatMap { aspect ->
-            LayoutType.entries.map { type ->
+            LayoutType.builtIn.map { type ->
                 val p = DefaultLayoutPresets.forType(type, aspect)
                 val z = p.safeZone
                 val slots = p.slots.mapIndexed { i, s ->

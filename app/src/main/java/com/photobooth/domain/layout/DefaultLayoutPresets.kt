@@ -80,6 +80,9 @@ object DefaultLayoutPresets {
         LayoutType.PORTRAIT_HERO_THREE -> HeroRow(Side.FOOTER, 0.25f, count = 3, margin = WIDE_MARGIN)
         LayoutType.STRIP_DOUBLE_3 -> Strips(0.20f, rows = 3)
         LayoutType.STRIP_DOUBLE_4 -> Strips(0.14f, rows = 4)
+        // Imported collages bring their own geometry; this only stands in where a preset is asked for.
+        LayoutType.CUSTOM_1, LayoutType.CUSTOM_2, LayoutType.CUSTOM_3, LayoutType.CUSTOM_4, LayoutType.CUSTOM_5,
+        LayoutType.CUSTOM_6 -> Grid(Side.FOOTER, 0.2f, 1, 1)
     }
 
     /** Smallest share of the sheet each layout leaves free for artwork; banners keep only a title band. */
@@ -88,7 +91,8 @@ object DefaultLayoutPresets {
         else -> 0.2f
     }
 
-    fun all(aspect: PhotoAspect = PhotoAspect.RATIO_4_3): List<LayoutPreset> = LayoutType.entries.map { forType(it, aspect) }
+    /** The built-in layouts; imported collages are added to an event one by one. */
+    fun all(aspect: PhotoAspect = PhotoAspect.RATIO_4_3): List<LayoutPreset> = LayoutType.builtIn.map { forType(it, aspect) }
 
     fun forType(type: LayoutType, aspect: PhotoAspect = PhotoAspect.RATIO_4_3): LayoutPreset {
         val orientation = type.defaultOrientation

@@ -125,6 +125,8 @@ class EventSync @Inject constructor(
 
         val byType = r.layouts.associateBy { it.type }
         for (cfg in layouts.getForEvent(local.id)) {
+            // Collages imported with a code are managed on the booth, never switched off by the panel.
+            if (cfg.layoutType.isCustom) continue
             val remote = byType[cfg.layoutType.name]
             val on = remote?.enabled == true
             if (cfg.isEnabled != on) layouts.setEnabled(local.id, cfg.layoutType, on)

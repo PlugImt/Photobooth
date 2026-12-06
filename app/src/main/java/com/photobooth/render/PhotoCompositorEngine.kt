@@ -57,7 +57,7 @@ class PhotoCompositorEngine @Inject constructor(
 ) {
     private val decodePool = Executors.newCachedThreadPool { r -> Thread(r, "compositor-decode").apply { isDaemon = true } }
 
-    /** Frame, background and overlay of the layout being rendered, so each is decoded once per layout. */
+    /** Frame, background, overlay and collage pictures being rendered, so each is decoded once per layout. */
     private val cachedImages = ArrayDeque<CachedBitmap>()
 
     private class CachedBitmap(val key: String, val bitmap: Bitmap)
@@ -174,32 +174,37 @@ class PhotoCompositorEngine @Inject constructor(
             val canvas = Canvas(result)
             val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
             canvas.drawColor(parseColor(config.backgroundColorHex))
-            config.backgroundImagePath?.let { path ->
-                loadScaled(path, outW)?.let { drawCenterCrop(canvas, it, RectF(0f, 0f, outW.toFloat(), outH.toFloat()), paint) }
-            }
-            // The frame sits under the photos: they always cover it.
-            config.customFramePngPath?.let { path ->
-                loadScaled(path, outW)?.let { canvas.drawBitmap(it, null, RectF(0f, 0f, outW.toFloat(), outH.toFloat()), paint) }
-            }
-
-            slots.forEachIndexed { index, s ->
-                val rect = RectF(s.x * outW, s.y * outH, (s.x + s.width) * outW, (s.y + s.height) * outH)
-                canvas.save()
-                canvas.rotate(s.rotation, rect.centerX(), rect.centerY())
-                canvas.clipRect(rect)
-                val source = s.sourceIndex ?: index
-                val photo = decoded[source]
-                when {
-                    photo != null -> drawCenterCrop(canvas, photo, rect, paint)
-                    placeholders -> drawPlaceholder(canvas, rect, source + 1)
-                    else -> canvas.drawColor(Color.DKGRAY)
+            val design = config.design
+            if (design != null) {
+                drawDesign(canvas, design, slots, decoded, outW, outH, placeholders, paint)
+            } else {
+                config.backgroundImagePath?.let { path ->
+                    loadScaled(path, outW)?.let { drawCenterCrop(canvas, it, RectF(0f, 0f, outW.toFloat(), outH.toFloat()), paint) }
                 }
-                canvas.restore()
-            }
+                // The frame sits under the photos: they always cover it.
+                config.customFramePngPath?.let { path ->
+                    loadScaled(path, outW)?.let { canvas.drawBitmap(it, null, RectF(0f, 0f, outW.toFloat(), outH.toFloat()), paint) }
+                }
 
-            // The overlay sits over the photos (stickers, borders cutting into them).
-            config.overlayPngPath?.let { path ->
-                loadScaled(path, outW)?.let { canvas.drawBitmap(it, null, RectF(0f, 0f, outW.toFloat(), outH.toFloat()), paint) }
+                slots.forEachIndexed { index, s ->
+                    val rect = RectF(s.x * outW, s.y * outH, (s.x + s.width) * outW, (s.y + s.height) * outH)
+                    canvas.save()
+                    canvas.rotate(s.rotation, rect.centerX(), rect.centerY())
+                    canvas.clipRect(rect)
+                    val source = s.sourceIndex ?: index
+                    val photo = decoded[source]
+                    when {
+                        photo != null -> drawCenterCrop(canvas, photo, rect, paint)
+                        placeholders -> drawPlaceholder(canvas, rect, source + 1)
+                        else -> canvas.drawColor(Color.DKGRAY)
+                    }
+                    canvas.restore()
+                }
+
+                // The overlay sits over the photos (stickers, borders cutting into them).
+                config.overlayPngPath?.let { path ->
+                    loadScaled(path, outW)?.let { canvas.drawBitmap(it, null, RectF(0f, 0f, outW.toFloat(), outH.toFloat()), paint) }
+                }
             }
 
             if (showGuides) drawGuides(canvas, config, outW, outH)
@@ -211,6 +216,58 @@ class PhotoCompositorEngine @Inject constructor(
             timing[1] = System.nanoTime() - composeStart
         }
         return result
+    }
+
+    /**
+     * A collage from photobooth.transat.dev: background picture (cover), then every layer in its order. The k-th photo
+     * layer takes the k-th slot, so the booth's calibration and per-photo corrections apply to imported collages too.
+     */
+    private fun drawDesign(
+        canvas: Canvas,
+        design: com.photobooth.domain.model.CustomDesign,
+        slots: List<com.photobooth.domain.model.PhotoSlot>,
+        decoded: Map<Int, Bitmap?>,
+        outW: Int,
+        outH: Int,
+        placeholders: Boolean,
+        paint: Paint,
+    ) {
+        val sx = outW.toFloat() / design.width
+        val sy = outH.toFloat() / design.height
+        design.backgroundImagePath?.let { path ->
+            loadScaled(path, outW)?.let { drawCenterCrop(canvas, it, RectF(0f, 0f, outW.toFloat(), outH.toFloat()), paint) }
+        }
+        var photoIndex = 0
+        val layerPaint = Paint(paint)
+        for (layer in design.layers) {
+            if (layer.isPhoto) {
+                val index = photoIndex++
+                val s = slots.getOrNull(index) ?: continue
+                val rect = RectF(s.x * outW, s.y * outH, (s.x + s.width) * outW, (s.y + s.height) * outH)
+                canvas.save()
+                canvas.rotate(s.rotation, rect.centerX(), rect.centerY())
+                canvas.clipRect(rect)
+                val source = s.sourceIndex ?: index
+                val photo = decoded[source]
+                if (layer.opacity < 1f) canvas.saveLayerAlpha(rect, (layer.opacity * 255).roundToInt())
+                when {
+                    photo != null -> drawCenterCrop(canvas, photo, rect, paint)
+                    placeholders -> drawPlaceholder(canvas, rect, source + 1)
+                    else -> canvas.drawColor(Color.DKGRAY)
+                }
+                canvas.restore() // the alpha layer, when there is one, then the clip
+                if (layer.opacity < 1f) canvas.restore()
+            } else {
+                val path = layer.imagePath ?: continue
+                val rect = RectF(layer.x * sx, layer.y * sy, (layer.x + layer.w) * sx, (layer.y + layer.h) * sy)
+                val bitmap = loadScaled(path, rect.width().roundToInt().coerceAtLeast(1)) ?: continue
+                layerPaint.alpha = (layer.opacity * 255).roundToInt().coerceIn(0, 255)
+                canvas.save()
+                canvas.rotate(layer.rotation, rect.centerX(), rect.centerY())
+                canvas.drawBitmap(bitmap, null, rect, layerPaint)
+                canvas.restore()
+            }
+        }
     }
 
     private fun drawPlaceholder(canvas: Canvas, rect: RectF, number: Int) {
@@ -242,7 +299,8 @@ class PhotoCompositorEngine @Inject constructor(
         config.effectiveSlots().forEach { s ->
             canvas.drawRect(s.x * outW, s.y * outH, (s.x + s.width) * outW, (s.y + s.height) * outH, stroke)
         }
-        // Logo safe zone of the preset, so artwork can be placed against it.
+        // Logo safe zone of the preset, so artwork can be placed against it (an imported collage has none).
+        if (config.design != null) return
         val zone = DefaultLayoutPresets.forType(config.layoutType).safeZone
         val sx = outW.toFloat() / config.canvasWidthPx
         val sy = outH.toFloat() / config.canvasHeightPx
@@ -290,6 +348,6 @@ class PhotoCompositorEngine @Inject constructor(
         const val JPEG_QUALITY = 98
         const val DECODE_TIMEOUT_S = 10L
         const val PRINT_DPI = 300
-        const val MAX_CACHED_IMAGES = 3
+        const val MAX_CACHED_IMAGES = 8
     }
 }

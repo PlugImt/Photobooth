@@ -68,7 +68,9 @@ class FrameReceiver @Inject constructor(
             return@withContext
         }
         val configs = layouts.observeForEvent(event.id).first()
-        val offered = configs.filter { it.isEnabled }.ifEmpty { configs }
+        // Imported collages carry their own artwork: no frame to send for them.
+        val builtIn = configs.filterNot { it.layoutType.isCustom }
+        val offered = builtIn.filter { it.isEnabled }.ifEmpty { builtIn }
         val link = api.openFrameLink(server, event.name, event.remoteId, JSONArray(offered.map { geometry(it, event) })).getOrElse {
             Log.w(TAG, "FrameReceiver: could not open a link: ${it.message}")
             _state.value = FrameLinkState.Failed("Could not reach the Transat server: ${it.message}")

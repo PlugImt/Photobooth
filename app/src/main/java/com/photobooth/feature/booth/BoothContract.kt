@@ -72,4 +72,6 @@ fun LayoutType.frenchTitle(): String = when (this) {
     LayoutType.PORTRAIT_HERO_THREE -> "Portrait 1+3"
     LayoutType.STRIP_DOUBLE_3 -> "Bandes 3 Photos"
     LayoutType.STRIP_DOUBLE_4 -> "Bandes 4 Photos"
+    LayoutType.CUSTOM_1, LayoutType.CUSTOM_2, LayoutType.CUSTOM_3, LayoutType.CUSTOM_4, LayoutType.CUSTOM_5,
+    LayoutType.CUSTOM_6 -> "Collage perso"
 }

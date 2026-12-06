@@ -51,6 +51,14 @@ data class AdminUiState(
     val message: String? = null,
 )
 
+/** Import of a collage from photobooth.transat.dev, typed in the Layouts tab. */
+sealed interface DesignImportState {
+    data object Idle : DesignImportState
+    data object Running : DesignImportState
+    data class Done(val message: String) : DesignImportState
+    data class Failed(val message: String) : DesignImportState
+}
+
 sealed interface AdminIntent {
     data class SelectTab(val tab: AdminTab) : AdminIntent
     data object RefreshEvents : AdminIntent
@@ -75,6 +83,10 @@ sealed interface AdminIntent {
     data class RemoveOverlay(val type: LayoutType) : AdminIntent
     data class SetSlotAdjustment(val type: LayoutType, val adjustment: com.photobooth.domain.model.SlotAdjustment) : AdminIntent
     data class ResetSlotAdjustments(val type: LayoutType) : AdminIntent
+    /** Fetches the collage a code names (or its latest version) into the running event. */
+    data class ImportDesign(val code: String, val exclusive: Boolean) : AdminIntent
+    data class RemoveDesign(val type: LayoutType) : AdminIntent
+    data object DismissDesignImport : AdminIntent
 
     data class SetKioskMode(val enabled: Boolean) : AdminIntent
     data class SetKeepScreenOn(val enabled: Boolean) : AdminIntent

@@ -5,6 +5,8 @@ import androidx.room.Entity
 import androidx.room.ForeignKey
 import com.photobooth.domain.layout.withAdjustments
 import com.photobooth.domain.layout.withCalibration
+import com.photobooth.domain.model.CustomDesign
+import com.photobooth.feature.booth.frenchTitle
 import com.photobooth.domain.model.LayoutType
 import com.photobooth.domain.model.Orientation
 import com.photobooth.domain.model.PhotoSlot
@@ -44,7 +46,12 @@ data class EventLayoutConfigEntity(
     val overlayPngPath: String? = null,
     /** Per-slot corrections applied after the layout-wide calibration. */
     @ColumnInfo(defaultValue = "[]") val slotAdjustments: List<SlotAdjustment> = emptyList(),
+    /** The collage imported from photobooth.transat.dev a CUSTOM_ layout holds; it replaces frame, overlay and background. */
+    val design: CustomDesign? = null,
 ) {
+    /** What the guests and the admin panel call this layout. */
+    val title: String get() = design?.name ?: layoutType.frenchTitle()
+
     /** One slot per shot the guest takes (the first slot showing it); previews use its shape. */
     fun captureSlots(): List<PhotoSlot> {
         val bySource = java.util.TreeMap<Int, PhotoSlot>()

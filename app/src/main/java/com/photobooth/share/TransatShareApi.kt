@@ -228,6 +228,21 @@ class TransatShareApi @Inject constructor() {
         bytes
     }
 
+    /** The collage a code names on photobooth.transat.dev (the raw JSON; see [DesignImporter]). */
+    fun design(server: TransatServer, code: String): Result<JSONObject> = runCatching {
+        require(DESIGN_CODE.matches(code)) { "invalid design code" }
+        JSONObject(call(server, "GET", "/photobooth/booth/designs/$code", null))
+    }
+
+    /** One picture of a collage; checked against the hash the server announced. */
+    fun designAsset(server: TransatServer, code: String, assetId: String, sha256: String): Result<ByteArray> = runCatching {
+        require(DESIGN_CODE.matches(code) && ASSET_ID.matches(assetId)) { "invalid design asset" }
+        val bytes = request(server, "GET", "/photobooth/booth/designs/$code/assets/$assetId", null)
+        val sum = hex(MessageDigest.getInstance("SHA-256").digest(bytes))
+        if (!sum.equals(sha256, ignoreCase = true)) throw IOException("picture changed while downloading")
+        bytes
+    }
+
     /** Sends the app's layout catalog (see [LayoutGeometry.catalog]); the admin panel draws its templates from it. */
     fun publishLayouts(server: TransatServer, catalog: JSONObject): Result<Unit> = runCatching {
         call(server, "PUT", "/photobooth/booth/layouts", catalog.toString())
@@ -295,6 +310,8 @@ class TransatShareApi @Inject constructor() {
     companion object {
         private val SESSION_ID = Regex("^[A-Za-z0-9_-]{8,64}$")
         private val LAYOUT_TYPE = Regex("^[A-Z0-9_]{1,40}$")
+        private val DESIGN_CODE = Regex("^[A-Z0-9]{6}$")
+        private val ASSET_ID = Regex("^[0-9]{1,18}$")
         private val LOCAL_HOSTS = setOf("localhost", "127.0.0.1", "10.0.2.2")
         private const val CONNECT_TIMEOUT_MS = 15_000
         private const val API_READ_TIMEOUT_MS = 45_000

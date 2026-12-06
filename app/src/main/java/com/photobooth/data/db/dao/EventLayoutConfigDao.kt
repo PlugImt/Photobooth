@@ -35,6 +35,9 @@ interface EventLayoutConfigDao {
     @Query("UPDATE event_layout_configs SET isEnabled = :enabled WHERE eventId = :eventId AND layoutType = :type")
     suspend fun setEnabled(eventId: String, type: LayoutType, enabled: Boolean)
 
+    @Query("DELETE FROM event_layout_configs WHERE eventId = :eventId AND layoutType = :type")
+    suspend fun delete(eventId: String, type: LayoutType)
+
     @Query("SELECT COUNT(*) FROM event_layout_configs")
     suspend fun count(): Int
 }

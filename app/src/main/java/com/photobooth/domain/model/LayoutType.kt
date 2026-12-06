@@ -17,6 +17,8 @@ enum class Orientation(val canvasWidthPx: Int, val canvasHeightPx: Int) {
  * [slotCount] is the number of photo slots on the sheet, [photoCount] the number of shots the guest takes
  * (the mosaic and the double strips print the same shots twice). [enabledByDefault] is the starting set of a new
  * event; layouts added by an update start switched off in existing events.
+ * The CUSTOM_ types hold collages imported from photobooth.transat.dev: they exist in an event only once a design
+ * fills them, and their geometry comes from the design (see [com.photobooth.domain.model.CustomDesign]).
  */
 enum class LayoutType(
     val defaultOrientation: Orientation,
@@ -43,4 +45,20 @@ enum class LayoutType(
     STRIP_DOUBLE_3(Orientation.PORTRAIT, 6, photoCount = 3),
     /** The classic strip with four shots, printed twice side by side. */
     STRIP_DOUBLE_4(Orientation.PORTRAIT, 8, photoCount = 4, enabledByDefault = false),
+
+    CUSTOM_1(Orientation.LANDSCAPE, 1, enabledByDefault = false),
+    CUSTOM_2(Orientation.LANDSCAPE, 1, enabledByDefault = false),
+    CUSTOM_3(Orientation.LANDSCAPE, 1, enabledByDefault = false),
+    CUSTOM_4(Orientation.LANDSCAPE, 1, enabledByDefault = false),
+    CUSTOM_5(Orientation.LANDSCAPE, 1, enabledByDefault = false),
+    CUSTOM_6(Orientation.LANDSCAPE, 1, enabledByDefault = false),
+    ;
+
+    /** Holds an imported collage instead of a built-in layout. */
+    val isCustom: Boolean get() = name.startsWith("CUSTOM_")
+
+    companion object {
+        val builtIn: List<LayoutType> = entries.filterNot { it.isCustom }
+        val custom: List<LayoutType> = entries.filter { it.isCustom }
+    }
 }
