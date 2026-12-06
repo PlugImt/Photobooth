@@ -34,6 +34,11 @@ fun interface PhotoSupplier {
     fun photo(index: Int, widthPx: Int, heightPx: Int): Bitmap?
 }
 
+/** A shot as one slot shape shows it: slots whose shapes differ by less than 1 % share the crop. */
+private data class PhotoKey(val source: Int, val shape: Int) {
+    constructor(source: Int, w: Float, h: Float) : this(source, (w / h.coerceAtLeast(1e-3f) * 100f).roundToInt())
+}
+
 class PrintRender(
     val file: File,
     val widthPx: Int,
@@ -149,18 +154,26 @@ class PhotoCompositorEngine @Inject constructor(
         val slots = config.effectiveSlots()
 
         val decodeStart = System.nanoTime()
-        // One decode per shot: slots that show the same shot (the mosaic columns) share the bitmap.
-        val decoded = LinkedHashMap<Int, Bitmap?>()
+        // One decode per shot and slot shape: each slot crops the full photo to its own shape, and slots of the same
+        // shape showing the same shot (the mosaic columns) share the bitmap, decoded for the largest of them.
+        val keys = slots.mapIndexed { i, s -> PhotoKey(s.sourceIndex ?: i, s.width * outW, s.height * outH) }
+        val sizes = LinkedHashMap<PhotoKey, IntArray>()
+        slots.forEachIndexed { i, s ->
+            val w = (s.width * outW).roundToInt().coerceAtLeast(1)
+            val h = (s.height * outH).roundToInt().coerceAtLeast(1)
+            val size = sizes.getOrPut(keys[i]) { intArrayOf(w, h) }
+            size[0] = max(size[0], w)
+            size[1] = max(size[1], h)
+        }
+        val decoded = LinkedHashMap<PhotoKey, Bitmap?>()
         try {
-            slots.forEachIndexed { i, s ->
-                val source = s.sourceIndex ?: i
-                if (source in decoded) return@forEachIndexed
-                val task = decodePool.submit(Callable { photos.photo(source, (s.width * outW).roundToInt(), (s.height * outH).roundToInt()) })
-                decoded[source] = try {
+            for ((key, size) in sizes) {
+                val task = decodePool.submit(Callable { photos.photo(key.source, size[0], size[1]) })
+                decoded[key] = try {
                     task.get(DECODE_TIMEOUT_S, TimeUnit.SECONDS)
                 } catch (e: TimeoutException) {
                     task.cancel(true)
-                    throw IOException("Photo decoder not responding (shot ${source + 1})")
+                    throw IOException("Photo decoder not responding (shot ${key.source + 1})")
                 }
             }
         } catch (t: Throwable) {
@@ -176,7 +189,7 @@ class PhotoCompositorEngine @Inject constructor(
             canvas.drawColor(parseColor(config.backgroundColorHex))
             val design = config.design
             if (design != null) {
-                drawDesign(canvas, design, slots, decoded, outW, outH, placeholders, paint)
+                drawDesign(canvas, design, slots, keys.map { decoded[it] }, outW, outH, placeholders, paint)
             } else {
                 config.backgroundImagePath?.let { path ->
                     loadScaled(path, outW)?.let { drawCenterCrop(canvas, it, RectF(0f, 0f, outW.toFloat(), outH.toFloat()), paint) }
@@ -192,7 +205,7 @@ class PhotoCompositorEngine @Inject constructor(
                     canvas.rotate(s.rotation, rect.centerX(), rect.centerY())
                     canvas.clipRect(rect)
                     val source = s.sourceIndex ?: index
-                    val photo = decoded[source]
+                    val photo = decoded[keys[index]]
                     when {
                         photo != null -> drawCenterCrop(canvas, photo, rect, paint)
                         placeholders -> drawPlaceholder(canvas, rect, source + 1)
@@ -226,7 +239,8 @@ class PhotoCompositorEngine @Inject constructor(
         canvas: Canvas,
         design: com.photobooth.domain.model.CustomDesign,
         slots: List<com.photobooth.domain.model.PhotoSlot>,
-        decoded: Map<Int, Bitmap?>,
+        /** The photo cropped for each slot, in slot order. */
+        decoded: List<Bitmap?>,
         outW: Int,
         outH: Int,
         placeholders: Boolean,
@@ -248,7 +262,7 @@ class PhotoCompositorEngine @Inject constructor(
                 canvas.rotate(s.rotation, rect.centerX(), rect.centerY())
                 canvas.clipRect(rect)
                 val source = s.sourceIndex ?: index
-                val photo = decoded[source]
+                val photo = decoded.getOrNull(index)
                 if (layer.opacity < 1f) canvas.saveLayerAlpha(rect, (layer.opacity * 255).roundToInt())
                 when {
                     photo != null -> drawCenterCrop(canvas, photo, rect, paint)

@@ -52,13 +52,6 @@ data class EventLayoutConfigEntity(
     /** What the guests and the admin panel call this layout. */
     val title: String get() = design?.name ?: layoutType.frenchTitle()
 
-    /** One slot per shot the guest takes (the first slot showing it); previews use its shape. */
-    fun captureSlots(): List<PhotoSlot> {
-        val bySource = java.util.TreeMap<Int, PhotoSlot>()
-        effectiveSlots().forEachIndexed { i, slot -> bySource.putIfAbsent(slot.sourceIndex ?: i, slot) }
-        return bySource.values.toList()
-    }
-
     val photoCount: Int get() = photoSlots.withIndex().map { (i, slot) -> slot.sourceIndex ?: i }.distinct().size
 
     /** Slots with calibration and per-slot corrections applied; this is what previews and the compositor must use. */

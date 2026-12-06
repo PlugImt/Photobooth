@@ -17,6 +17,11 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
+import kotlin.math.abs
+import kotlin.math.min
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -84,8 +89,9 @@ fun CaptureAndReviewScreen(
     val layout = state.layout ?: return
     val reviewing = state.step == BoothStep.REVIEW
     val zoomed = state.step == BoothStep.COUNTDOWN || state.step == BoothStep.CAPTURING
-    // The feed has exactly the aspect of the slot being shot, so the preview is the printed framing.
-    val feedAspect = layout.captureSlots().getOrNull(state.slotIndex)?.aspectRatio ?: layoutAspect(layout)
+    // The feed shows the camera's whole frame; bands darken what the slots showing this shot will cut off.
+    val feedAspect = rememberFrameAspect(frames, state.rotationDegrees) ?: state.event?.photoAspect?.ratio ?: layoutAspect(layout)
+    val kept = keptFraction(layout, state.slotIndex, feedAspect)
     var confirmAbort by remember { mutableStateOf(false) }
     LaunchedEffect(state.step) { if (state.step != BoothStep.LIVE && state.step != BoothStep.REVIEW) confirmAbort = false }
     val zoom by animateFloatAsState(if (zoomed) 1f else 0f, tween(550, easing = FastOutSlowInEasing), label = "zoom")
@@ -123,7 +129,7 @@ fun CaptureAndReviewScreen(
                         }
                     }
                 } else {
-                    LiveFeed(frames, state, feed, zoom)
+                    LiveFeed(frames, state, feed, zoom, kept)
                 }
             }
 
@@ -207,7 +213,7 @@ private fun lerp(a: Area, b: Area, t: Float) = Area(lerp(a.x, b.x, t), lerp(a.y,
 private fun layoutAspect(layout: EventLayoutConfigEntity) = layout.canvasWidthPx.toFloat() / layout.canvasHeightPx
 
 @Composable
-private fun LiveFeed(frames: SharedFlow<Bitmap>, state: BoothUiState, feed: Area, zoom: Float) {
+private fun LiveFeed(frames: SharedFlow<Bitmap>, state: BoothUiState, feed: Area, zoom: Float, kept: Size) {
     val corner = 28.dp * (1f - zoom)
     Box(
         Modifier.offset(feed.x, feed.y).size(feed.w, feed.h)
@@ -220,7 +226,67 @@ private fun LiveFeed(frames: SharedFlow<Bitmap>, state: BoothUiState, feed: Area
     ) {
         // Never mirrored: what the guest sees is what gets printed.
         LiveViewSurface(frames, state.rotationDegrees, mirror = false, Modifier.fillMaxSize(), fill = true)
+        if (kept.width < 0.985f || kept.height < 0.985f) CropBands(kept)
     }
+}
+
+/**
+ * Semi-opaque bands over the parts of the frame the print will not show, and a dashed outline around the part it
+ * will: guests standing in the bands would be cut off. [kept] is the width and height kept, as fractions of the frame.
+ */
+@Composable
+private fun CropBands(kept: Size) {
+    Canvas(Modifier.fillMaxSize()) {
+        val w = size.width * kept.width
+        val h = size.height * kept.height
+        val left = (size.width - w) / 2
+        val top = (size.height - h) / 2
+        val shade = Color.Black.copy(alpha = 0.55f)
+        if (top > 0.5f) {
+            drawRect(shade, Offset.Zero, Size(size.width, top))
+            drawRect(shade, Offset(0f, top + h), Size(size.width, size.height - top - h))
+        }
+        if (left > 0.5f) {
+            drawRect(shade, Offset(0f, top), Size(left, h))
+            drawRect(shade, Offset(left + w, top), Size(size.width - left - w, h))
+        }
+        val dash = 4.dp.toPx()
+        drawRect(
+            Color.White.copy(alpha = 0.85f), Offset(left, top), Size(w, h),
+            style = Stroke(width = 3.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(dash * 4, dash * 3))),
+        )
+    }
+}
+
+/** The camera frame's shape as the guests see it (rotation applied), read from the live frames; null before the first. */
+@Composable
+private fun rememberFrameAspect(frames: SharedFlow<Bitmap>, rotationDegrees: Int): Float? {
+    var aspect by remember { mutableStateOf<Float?>(null) }
+    LaunchedEffect(frames, rotationDegrees) {
+        frames.collect { frame ->
+            val w = frame.width.toFloat()
+            val h = frame.height.toFloat()
+            if (w <= 0f || h <= 0f) return@collect
+            val a = if (rotationDegrees % 180 != 0) h / w else w / h
+            if (aspect.let { it == null || abs(it - a) > 0.005f }) aspect = a
+        }
+    }
+    return aspect
+}
+
+/**
+ * How much of a frame of [frameAspect] survives in every slot showing shot [shot]: each slot crops the photo to its
+ * own shape around the centre, so the guests must stand where all those crops overlap.
+ */
+private fun keptFraction(layout: EventLayoutConfigEntity, shot: Int, frameAspect: Float): Size {
+    var keptW = 1f
+    var keptH = 1f
+    layout.effectiveSlots().forEachIndexed { i, s ->
+        if ((s.sourceIndex ?: i) != shot || s.height <= 0f) return@forEachIndexed
+        val slotAspect = s.width * layout.canvasWidthPx / (s.height * layout.canvasHeightPx)
+        if (slotAspect < frameAspect) keptW = min(keptW, slotAspect / frameAspect) else keptH = min(keptH, frameAspect / slotAspect)
+    }
+    return Size(keptW, keptH)
 }
 
 /** Which photo of the series is next, centred at the top while idle; a message from the booth replaces it. */
