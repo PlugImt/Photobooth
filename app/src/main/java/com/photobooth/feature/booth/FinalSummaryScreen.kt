@@ -109,7 +109,7 @@ fun FinalSummaryScreen(
                             },
                             label = "copies",
                         ) { copies ->
-                            Text("$copies", color = BoothColors.OnDark, fontSize = 76.sp, fontWeight = FontWeight.Black, modifier = Modifier.width(100.dp), textAlign = TextAlign.Center)
+                            Text("$copies", color = BoothColors.OnDark, fontSize = 76.sp, fontWeight = FontWeight.Black, modifier = Modifier.width(140.dp), textAlign = TextAlign.Center)
                         }
                         RoundStepper("+", state.copies < state.maxCopies) { onCopies(state.copies + 1) }
                     }

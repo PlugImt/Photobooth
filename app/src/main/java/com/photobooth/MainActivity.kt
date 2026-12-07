@@ -83,6 +83,10 @@ class MainActivity : ComponentActivity() {
                             onSettings = { appViewModel.onIntent(AppIntent.RequestSettings) },
                             sync = sync,
                             onSync = { appViewModel.onIntent(AppIntent.SyncEvents) },
+                            import = app.import,
+                            onImport = { appViewModel.onIntent(AppIntent.RequestCodeImport) },
+                            onImportCode = { appViewModel.onIntent(AppIntent.SubmitImportCode(it)) },
+                            onDismissImport = { appViewModel.onIntent(AppIntent.DismissCodeImport) },
                         )
                         AppRoute.GUEST -> BoothRoot(boothViewModel, onAdminRequested = { appViewModel.onIntent(AppIntent.RequestAdmin) })
                         AppRoute.ADMIN -> {

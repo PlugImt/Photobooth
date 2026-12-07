@@ -22,7 +22,7 @@ import com.photobooth.data.db.entity.SessionLogEntity
         PrintJobEntity::class,
         SessionLogEntity::class,
     ],
-    version = 12,
+    version = 13,
     autoMigrations = [
         AutoMigration(from = 7, to = 8, spec = DropEventFilters::class),
         AutoMigration(from = 8, to = 9, spec = DropEventThemes::class),
@@ -32,6 +32,8 @@ import com.photobooth.data.db.entity.SessionLogEntity
         AutoMigration(from = 10, to = 11),
         /** Collages imported from photobooth.transat.dev. */
         AutoMigration(from = 11, to = 12),
+        // Events brought in from photobooth.transat.dev with their code.
+        AutoMigration(from = 12, to = 13),
     ],
     exportSchema = true,
 )

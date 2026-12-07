@@ -27,4 +27,9 @@ data class EventEntity(
     @ColumnInfo(defaultValue = "'RATIO_4_3'") val photoAspect: PhotoAspect = PhotoAspect.RATIO_4_3,
     /** Id of the event on the Transat server when it was prepared in the admin panel; null for a local event. */
     val remoteId: Long? = null,
+    /**
+     * Code of an event prepared on photobooth.transat.dev, typed to bring it in: the booth keeps it in step with
+     * it, and offers only its collages.
+     */
+    val remoteCode: String? = null,
 )

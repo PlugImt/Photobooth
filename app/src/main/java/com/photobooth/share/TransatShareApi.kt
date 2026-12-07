@@ -50,6 +50,8 @@ class UploadRequest(
     /** ISO date (yyyy-MM-dd) of the event. */
     val eventDate: String,
     val layoutType: String,
+    /** The event's id on the server, if it came from there. */
+    val eventId: Long? = null,
 )
 
 /** A temporary link where the organisers send the event's frames. */
@@ -59,7 +61,10 @@ class RemoteFrame(val layoutType: String, val sha256: String, val width: Int, va
 
 class FrameLinkStatus(val expired: Boolean, val uploads: List<RemoteFrame>)
 
-/** An event prepared in the Transat admin panel. [date] is yyyy-MM-dd; [photoAspect] a [com.photobooth.domain.model.PhotoAspect] name. */
+/**
+ * An event prepared in the Transat admin panel, or on photobooth.transat.dev ([code] set: brought in with it, and its
+ * layouts are its [designs]). [date] is yyyy-MM-dd; [photoAspect] a [com.photobooth.domain.model.PhotoAspect] name.
+ */
 class RemoteEvent(
     val id: Long,
     val name: String,
@@ -72,6 +77,8 @@ class RemoteEvent(
     val attractSlideshow: Boolean,
     val mirrorLivePreview: Boolean,
     val layouts: List<RemoteLayout>,
+    val code: String? = null,
+    val designs: List<RemoteDesign> = emptyList(),
 ) {
     companion object {
         fun parse(json: JSONObject): RemoteEvent {
@@ -91,10 +98,20 @@ class RemoteEvent(
                     val l = list.getJSONObject(i)
                     RemoteLayout(l.getString("type"), l.optBoolean("enabled"), l.optJSONObject("frame")?.optString("sha256")?.takeIf { it.isNotEmpty() })
                 },
+                code = json.optString("code").takeIf { it.isNotEmpty() },
+                designs = (json.optJSONArray("designs") ?: JSONArray()).let { d ->
+                    (0 until d.length()).map { i ->
+                        val o = d.getJSONObject(i)
+                        RemoteDesign(o.getString("code"), o.optString("name"), o.optInt("revision", 1))
+                    }
+                },
             )
         }
     }
 }
+
+/** A collage of a studio event; [revision] tells whether the booth's copy is current. */
+class RemoteDesign(val code: String, val name: String, val revision: Int)
 
 /** One layout of a server event: switched on or not, and the hash of its frame if it has one. */
 class RemoteLayout(val type: String, val enabled: Boolean, val frameSha256: String?)
@@ -128,6 +145,7 @@ class TransatShareApi @Inject constructor() {
             .put("event_name", r.eventName)
             .put("event_date", r.eventDate)
             .put("layout_type", r.layoutType)
+            .apply { r.eventId?.let { put("event_id", it) } }
             .put("size", r.file.length())
             .put("md5", md5Hex)
             .put("mime_type", "image/jpeg")
@@ -217,6 +235,12 @@ class TransatShareApi @Inject constructor() {
     fun events(server: TransatServer): Result<List<RemoteEvent>> = runCatching {
         val list = JSONObject(call(server, "GET", "/photobooth/booth/events", null)).getJSONArray("events")
         (0 until list.length()).map { RemoteEvent.parse(list.getJSONObject(it)) }
+    }
+
+    /** The event prepared on photobooth.transat.dev that a code names, with its collages. */
+    fun eventByCode(server: TransatServer, code: String): Result<RemoteEvent> = runCatching {
+        require(DESIGN_CODE.matches(code)) { "invalid event code" }
+        RemoteEvent.parse(JSONObject(call(server, "GET", "/photobooth/booth/events/code/$code", null)))
     }
 
     /** The frame of one layout of a server event; checked against the hash the server announced. */

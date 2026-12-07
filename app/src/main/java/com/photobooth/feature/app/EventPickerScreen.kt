@@ -8,6 +8,17 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AssistChip
@@ -40,6 +51,10 @@ fun EventPickerScreen(
     onSettings: () -> Unit,
     sync: EventSyncState = EventSyncState.Idle,
     onSync: () -> Unit = {},
+    import: CodeImportState = CodeImportState(),
+    onImport: () -> Unit = {},
+    onImportCode: (String) -> Unit = {},
+    onDismissImport: () -> Unit = {},
 ) {
     var creating by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().safeDrawingPadding().padding(40.dp), verticalArrangement = Arrangement.spacedBy(24.dp)) {
@@ -60,8 +75,13 @@ fun EventPickerScreen(
                 onClick = onSettings,
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
             ) { Text("Réglages de l'application") }
+            OutlinedButton(
+                onClick = onImport,
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
+            ) { Text("Importer avec un code") }
             Button(onClick = { creating = true }) { Text("Nouvel évènement") }
         }
+        import.done?.let { Text(it, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.primary) }
         syncMessage(sync)?.let { (text, isError) ->
             Text(
                 text,
@@ -79,6 +99,47 @@ fun EventPickerScreen(
     }
 
     if (creating) EventCreatorDialog(onCreate = { name, date -> creating = false; onCreate(name, date) }, onDismiss = { creating = false })
+    if (import.dialogVisible) ImportCodeDialog(import, onSubmit = onImportCode, onDismiss = onDismissImport)
+}
+
+/** The code of an event prepared on photobooth.transat.dev: 6 letters and digits, shown "ABC DEF" on the site. */
+@Composable
+private fun ImportCodeDialog(state: CodeImportState, onSubmit: (String) -> Unit, onDismiss: () -> Unit) {
+    var code by remember { mutableStateOf("") }
+    val clean = code.uppercase().filter { it.isLetterOrDigit() }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Importer un évènement") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                Text(
+                    "Tape le code affiché sur photobooth.transat.dev, dans la page de l'évènement. L'évènement arrive avec " +
+                        "ses réglages et tous ses collages, puis se tient à jour tout seul.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                OutlinedTextField(
+                    value = code,
+                    onValueChange = { v -> code = v.uppercase().filter { it.isLetterOrDigit() || it == ' ' || it == '-' }.take(7) },
+                    label = { Text("Code de l'évènement") },
+                    placeholder = { Text("ABC DEF") },
+                    singleLine = true,
+                    enabled = !state.running,
+                    isError = state.error != null,
+                    textStyle = MaterialTheme.typography.headlineMedium.copy(letterSpacing = 6.sp, fontFamily = FontFamily.Monospace),
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters, autoCorrectEnabled = false, imeAction = ImeAction.Go),
+                    keyboardActions = KeyboardActions(onGo = { if (clean.length == 6) onSubmit(clean) }),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                state.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
+                if (state.running) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                    Text("Téléchargement de l'évènement et de ses collages…", style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+        },
+        confirmButton = { Button(onClick = { onSubmit(clean) }, enabled = clean.length == 6 && !state.running) { Text("Importer") } },
+        dismissButton = { TextButton(onClick = onDismiss, enabled = !state.running) { Text("Annuler") } },
+    )
 }
 
 /** One line about the last sync with the Transat admin panel, and whether it is a problem. */
@@ -106,7 +167,10 @@ private fun EventRow(event: EventEntity, onClick: () -> Unit) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(event.name, style = MaterialTheme.typography.headlineSmall)
                     if (event.eventDate == EventDates.todayUtc()) AssistChip(onClick = onClick, label = { Text("Aujourd'hui") })
-                    if (event.remoteId != null) AssistChip(onClick = onClick, label = { Text("Panel Transat") })
+                    when {
+                        event.remoteCode != null -> AssistChip(onClick = onClick, label = { Text("Studio · ${event.remoteCode.take(3)} ${event.remoteCode.drop(3)}") })
+                        event.remoteId != null -> AssistChip(onClick = onClick, label = { Text("Panel Transat") })
+                    }
                 }
                 Text(
                     EventDates.format(event.eventDate.takeIf { it > 0 } ?: event.createdAt, "EEEE d MMMM yyyy"),

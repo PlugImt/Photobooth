@@ -507,7 +507,8 @@ class BoothSessionViewModel @Inject constructor(
         const val IDLE_TIMEOUT_MS = 90_000L
         const val THANKS_SECONDS = 15
         const val SHARE_WAIT_MAX_MS = 90_000L
-        const val MAX_COPIES = 5
+        // Same range as the admin panels (tablet and Transat): the event's limit is the only cap.
+        const val MAX_COPIES = 20
         const val SMILE_MS = 450L
         const val FOCUS_AT_SECOND = 2
         const val LATE_CAPTURE_SWEEP_MS = 4_000L

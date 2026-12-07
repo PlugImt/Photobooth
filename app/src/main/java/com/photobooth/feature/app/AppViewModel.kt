@@ -37,6 +37,16 @@ data class AppUiState(
     val pinError: String? = null,
     /** Bumped after every failed attempt so the keypad clears itself. */
     val pinAttempt: Int = 0,
+    val import: CodeImportState = CodeImportState(),
+)
+
+/** Bringing in an event prepared on photobooth.transat.dev, from the start screen. */
+data class CodeImportState(
+    val dialogVisible: Boolean = false,
+    val running: Boolean = false,
+    val error: String? = null,
+    /** Shown on the start screen once the event is in. */
+    val done: String? = null,
 )
 
 data class GuestInfo(val eventName: String = "", val enabledLayouts: List<LayoutType> = emptyList())
@@ -56,6 +66,10 @@ sealed interface AppIntent {
     data object EventSettingsOpened : AppIntent
     /** Fetch the events prepared in the Transat admin panel again. */
     data object SyncEvents : AppIntent
+    /** Bring in an event from photobooth.transat.dev: the PIN, then its code. */
+    data object RequestCodeImport : AppIntent
+    data class SubmitImportCode(val code: String) : AppIntent
+    data object DismissCodeImport : AppIntent
 }
 
 private sealed interface PendingAction {
@@ -63,6 +77,7 @@ private sealed interface PendingAction {
     data object OpenSettings : PendingAction
     data class Pick(val eventId: String) : PendingAction
     data class Create(val name: String, val dateUtc: Long) : PendingAction
+    data object ImportCode : PendingAction
 }
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -124,12 +139,30 @@ class AppViewModel @Inject constructor(
                 // Only on the start screen: never switch the running event under the guests' feet.
                 if (_state.value.route == AppRoute.EVENT_PICKER) eventSync.selectToday()
             }
+            AppIntent.RequestCodeImport -> askPin(PendingAction.ImportCode)
+            is AppIntent.SubmitImportCode -> importCode(intent.code)
+            AppIntent.DismissCodeImport -> _state.update { if (it.import.running) it else it.copy(import = CodeImportState(done = it.import.done)) }
             AppIntent.DismissPin -> _state.update { it.copy(pinDialogVisible = false, pinError = null) }
             AppIntent.RequestSettings -> askPin(PendingAction.OpenSettings)
             AppIntent.OpenSettings -> openSettings(AppRoute.ADMIN)
             AppIntent.CloseSettings -> _state.update { it.copy(route = settingsReturnTo) }
             AppIntent.ExitAdmin -> _state.update { it.copy(route = AppRoute.GUEST) }
             is AppIntent.SubmitPin -> submit(intent.pin)
+        }
+    }
+
+    private fun importCode(code: String) {
+        if (_state.value.import.running) return
+        _state.update { it.copy(import = it.import.copy(running = true, error = null)) }
+        viewModelScope.launch {
+            eventSync.importByCode(code).fold(
+                onSuccess = { r ->
+                    val done = "« ${r.event.name} » est prêt avec ${r.collages} collage${if (r.collages > 1) "s" else ""}. " +
+                        "Touche « Continuer » pour lancer la borne."
+                    _state.update { it.copy(import = CodeImportState(done = done)) }
+                },
+                onFailure = { e -> _state.update { it.copy(import = it.import.copy(running = false, error = e.message ?: "Import impossible.")) } },
+            )
         }
     }
 
@@ -175,6 +208,7 @@ class AppViewModel @Inject constructor(
                 events.setActive(action.eventId)
                 _state.update { it.copy(route = AppRoute.GUEST) }
             }
+            PendingAction.ImportCode -> _state.update { it.copy(import = CodeImportState(dialogVisible = true)) }
             is PendingAction.Create -> {
                 if (action.name.isEmpty()) return
                 events.createWithStorage(action.name, action.dateUtc)

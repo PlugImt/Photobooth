@@ -25,10 +25,18 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /** What every upload of one session carries besides the image itself. */
-class UploadContext(val sessionId: String, val eventName: String, val eventDate: String, val layoutType: LayoutType) {
+class UploadContext(
+    val sessionId: String,
+    val eventName: String,
+    val eventDate: String,
+    val layoutType: LayoutType,
+    /** The event's id on the Transat server, which decides whether its pictures wait for an approval. */
+    val remoteEventId: Long? = null,
+) {
     companion object {
         fun of(sessionId: String, event: EventEntity, layoutType: LayoutType) = UploadContext(
             sessionId, event.name, EventDates.format(event.eventDate.takeIf { it > 0 } ?: event.createdAt, "yyyy-MM-dd", Locale.US), layoutType,
+            event.remoteId,
         )
     }
 }
@@ -141,7 +149,7 @@ class UploadManager @Inject constructor(
     private suspend fun uploadUntilDone(ctx: UploadContext, kind: UploadKind, number: Int, file: File): Boolean {
         val server = server() ?: return false
         if (!file.isFile) return false
-        val request = UploadRequest(file, kind, number, ctx.eventName, ctx.eventDate, ctx.layoutType.name)
+        val request = UploadRequest(file, kind, number, ctx.eventName, ctx.eventDate, ctx.layoutType.name, ctx.remoteEventId)
         // Once started, an upload is not interrupted: a cancel waits for it and then removes it on the server.
         return withContext(NonCancellable + Dispatchers.IO) {
             uploadSlot.withLock {
