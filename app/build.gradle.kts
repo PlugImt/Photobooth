@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
@@ -20,8 +22,27 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    // Release signing: a properties file outside the repo (storeFile, storePassword, keyAlias, keyPassword).
+    // Path from -PreleaseSigning=... or ~/.android/photobooth-release.properties. Keep the key: updates need it.
+    val releaseSigningFile = file(
+        (findProperty("releaseSigning") as String?)
+            ?: "${System.getProperty("user.home")}/.android/photobooth-release.properties",
+    )
+    signingConfigs {
+        if (releaseSigningFile.exists()) {
+            create("release") {
+                val props = Properties().apply { releaseSigningFile.inputStream().use { load(it) } }
+                storeFile = file(props.getProperty("storeFile"))
+                storePassword = props.getProperty("storePassword")
+                keyAlias = props.getProperty("keyAlias")
+                keyPassword = props.getProperty("keyPassword")
+            }
+        }
+    }
+
     buildTypes {
         release {
+            signingConfigs.findByName("release")?.let { signingConfig = it }
             isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
