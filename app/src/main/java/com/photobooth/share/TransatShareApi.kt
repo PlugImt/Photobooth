@@ -10,7 +10,6 @@ import java.net.URI
 import java.net.URL
 import java.security.MessageDigest
 import java.security.SecureRandom
-import java.time.OffsetDateTime
 import java.util.Base64
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
@@ -54,16 +53,9 @@ class UploadRequest(
     val eventId: Long? = null,
 )
 
-/** A temporary link where the organisers send the event's frames. */
-class FrameLink(val id: Long, val url: String, val expiresAtMillis: Long)
-
-class RemoteFrame(val layoutType: String, val sha256: String, val width: Int, val height: Int)
-
-class FrameLinkStatus(val expired: Boolean, val uploads: List<RemoteFrame>)
-
 /**
- * An event prepared in the Transat admin panel, or on photobooth.transat.dev ([code] set: brought in with it, and its
- * layouts are its [designs]). [date] is yyyy-MM-dd; [photoAspect] a [com.photobooth.domain.model.PhotoAspect] name.
+ * An event prepared on photobooth.transat.dev, as its code names it: its settings and its collages ([designs]).
+ * [date] is yyyy-MM-dd; [photoAspect] a [com.photobooth.domain.model.PhotoAspect] name.
  */
 class RemoteEvent(
     val id: Long,
@@ -76,13 +68,11 @@ class RemoteEvent(
     val digitalShare: Boolean,
     val attractSlideshow: Boolean,
     val mirrorLivePreview: Boolean,
-    val layouts: List<RemoteLayout>,
     val code: String? = null,
     val designs: List<RemoteDesign> = emptyList(),
 ) {
     companion object {
         fun parse(json: JSONObject): RemoteEvent {
-            val list = json.optJSONArray("layouts") ?: JSONArray()
             return RemoteEvent(
                 id = json.getLong("id"),
                 name = json.getString("name"),
@@ -94,10 +84,6 @@ class RemoteEvent(
                 digitalShare = json.optBoolean("digital_share", true),
                 attractSlideshow = json.optBoolean("attract_slideshow", true),
                 mirrorLivePreview = json.optBoolean("mirror_live_preview", true),
-                layouts = (0 until list.length()).map { i ->
-                    val l = list.getJSONObject(i)
-                    RemoteLayout(l.getString("type"), l.optBoolean("enabled"), l.optJSONObject("frame")?.optString("sha256")?.takeIf { it.isNotEmpty() })
-                },
                 code = json.optString("code").takeIf { it.isNotEmpty() },
                 designs = (json.optJSONArray("designs") ?: JSONArray()).let { d ->
                     (0 until d.length()).map { i ->
@@ -110,11 +96,8 @@ class RemoteEvent(
     }
 }
 
-/** A collage of a studio event; [revision] tells whether the booth's copy is current. */
-class RemoteDesign(val code: String, val name: String, val revision: Int)
-
-/** One layout of a server event: switched on or not, and the hash of its frame if it has one. */
-class RemoteLayout(val type: String, val enabled: Boolean, val frameSha256: String?)
+/** A collage of an event; [revision] tells whether the booth's copy is current. */
+data class RemoteDesign(val code: String, val name: String, val revision: Int)
 
 class StartedUpload(val fileId: Long, val uploadUrl: String, val fileName: String)
 
@@ -180,10 +163,6 @@ class TransatShareApi @Inject constructor() {
         call(server, "POST", "${session(sessionId)}/files/$fileId/complete", JSONObject().put("drive_file_id", driveFileId).toString())
     }
 
-    fun discardSlot(server: TransatServer, sessionId: String, kind: UploadKind, number: Int): Result<Unit> = runCatching {
-        call(server, "DELETE", "${session(sessionId)}/slots/${kind.wire}/$number", null)
-    }
-
     fun cancel(server: TransatServer, sessionId: String): Result<Unit> = runCatching { call(server, "DELETE", session(sessionId), null) }
 
     /** Returns the permanent share link once the collage and photos 1..photoCount are on Drive. */
@@ -192,64 +171,10 @@ class TransatShareApi @Inject constructor() {
         json.getString("url").also { require(it.startsWith("https://")) { "unexpected share link" } }
     }
 
-    /**
-     * Opens a temporary link where the organisers send the frame of each layout ([layouts]: the geometry the page
-     * draws the templates from). The link is shown as a QR code; the booth then polls [frameUploads].
-     */
-    fun openFrameLink(server: TransatServer, eventName: String, remoteEventId: Long?, layouts: JSONArray): Result<FrameLink> = runCatching {
-        val body = JSONObject().put("event_name", eventName).put("layouts", layouts)
-        // The server files the frames in its copy of the event too.
-        if (remoteEventId != null) body.put("event_id", remoteEventId)
-        val json = JSONObject(call(server, "POST", "/photobooth/booth/frame-sessions", body.toString()))
-        val url = json.getString("url")
-        require(url.startsWith("https://") || (BuildConfig.DEBUG && URL(url).host in LOCAL_HOSTS)) { "unexpected frame link" }
-        FrameLink(json.getLong("id"), url, OffsetDateTime.parse(json.getString("expires_at")).toInstant().toEpochMilli())
-    }
-
-    /** What was sent to the link so far, and whether it still accepts uploads. */
-    fun frameUploads(server: TransatServer, linkId: Long): Result<FrameLinkStatus> = runCatching {
-        val json = JSONObject(call(server, "GET", "/photobooth/booth/frame-sessions/$linkId", null))
-        val list = json.getJSONArray("uploads")
-        FrameLinkStatus(
-            expired = json.optBoolean("expired"),
-            uploads = (0 until list.length()).map { i ->
-                list.getJSONObject(i).let { RemoteFrame(it.getString("layout_type"), it.getString("sha256"), it.getInt("width"), it.getInt("height")) }
-            },
-        )
-    }
-
-    /** The PNG sent for one layout; checked against the hash the server announced. */
-    fun downloadFrame(server: TransatServer, linkId: Long, frame: RemoteFrame): Result<ByteArray> = runCatching {
-        require(LAYOUT_TYPE.matches(frame.layoutType)) { "invalid layout type" }
-        val bytes = request(server, "GET", "/photobooth/booth/frame-sessions/$linkId/frames/${frame.layoutType}", null)
-        val sum = hex(MessageDigest.getInstance("SHA-256").digest(bytes))
-        if (!sum.equals(frame.sha256, ignoreCase = true)) throw IOException("frame changed while downloading")
-        bytes
-    }
-
-    fun closeFrameLink(server: TransatServer, linkId: Long): Result<Unit> = runCatching {
-        call(server, "DELETE", "/photobooth/booth/frame-sessions/$linkId", null)
-    }
-
-    /** Events prepared in the Transat admin panel: recent and upcoming ones, with their settings and layouts. */
-    fun events(server: TransatServer): Result<List<RemoteEvent>> = runCatching {
-        val list = JSONObject(call(server, "GET", "/photobooth/booth/events", null)).getJSONArray("events")
-        (0 until list.length()).map { RemoteEvent.parse(list.getJSONObject(it)) }
-    }
-
     /** The event prepared on photobooth.transat.dev that a code names, with its collages. */
     fun eventByCode(server: TransatServer, code: String): Result<RemoteEvent> = runCatching {
         require(DESIGN_CODE.matches(code)) { "invalid event code" }
         RemoteEvent.parse(JSONObject(call(server, "GET", "/photobooth/booth/events/code/$code", null)))
-    }
-
-    /** The frame of one layout of a server event; checked against the hash the server announced. */
-    fun downloadEventFrame(server: TransatServer, eventId: Long, layoutType: String, sha256: String): Result<ByteArray> = runCatching {
-        require(LAYOUT_TYPE.matches(layoutType)) { "invalid layout type" }
-        val bytes = request(server, "GET", "/photobooth/booth/events/$eventId/frames/$layoutType", null)
-        val sum = hex(MessageDigest.getInstance("SHA-256").digest(bytes))
-        if (!sum.equals(sha256, ignoreCase = true)) throw IOException("frame changed while downloading")
-        bytes
     }
 
     /** The collage a code names on photobooth.transat.dev (the raw JSON; see [DesignImporter]). */
@@ -265,11 +190,6 @@ class TransatShareApi @Inject constructor() {
         val sum = hex(MessageDigest.getInstance("SHA-256").digest(bytes))
         if (!sum.equals(sha256, ignoreCase = true)) throw IOException("picture changed while downloading")
         bytes
-    }
-
-    /** Sends the app's layout catalog (see [LayoutGeometry.catalog]); the admin panel draws its templates from it. */
-    fun publishLayouts(server: TransatServer, catalog: JSONObject): Result<Unit> = runCatching {
-        call(server, "PUT", "/photobooth/booth/layouts", catalog.toString())
     }
 
     private fun session(id: String): String {
@@ -333,7 +253,6 @@ class TransatShareApi @Inject constructor() {
 
     companion object {
         private val SESSION_ID = Regex("^[A-Za-z0-9_-]{8,64}$")
-        private val LAYOUT_TYPE = Regex("^[A-Z0-9_]{1,40}$")
         private val DESIGN_CODE = Regex("^[A-Z0-9]{6}$")
         private val ASSET_ID = Regex("^[0-9]{1,18}$")
         private val LOCAL_HOSTS = setOf("localhost", "127.0.0.1", "10.0.2.2")

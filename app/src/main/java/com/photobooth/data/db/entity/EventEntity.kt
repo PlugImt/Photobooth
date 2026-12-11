@@ -32,4 +32,6 @@ data class EventEntity(
      * it, and offers only its collages.
      */
     val remoteCode: String? = null,
+    /** When the booth last brought this event up to date from photobooth.transat.dev (import or update). */
+    val lastSyncedAt: Long? = null,
 )

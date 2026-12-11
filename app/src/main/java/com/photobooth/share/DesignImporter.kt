@@ -18,13 +18,13 @@ import java.io.IOException
 import javax.inject.Inject
 import javax.inject.Singleton
 
-/** What an import did, for the admin panel's message. */
+/** What downloading one collage did. */
 data class DesignImport(val type: LayoutType, val name: String, val photoCount: Int, val updated: Boolean)
 
 /**
- * Brings a collage designed on photobooth.transat.dev into the running event, from the 6-character code typed in
- * the admin panel: whoever can open the panel may use any design, with no review. Typing the code of a collage the
- * event already holds fetches its latest version.
+ * Downloads the collages of an event from photobooth.transat.dev (see [EventManager], which decides which ones):
+ * the design document and its pictures, stored in the event's Frames folder. Downloading a collage the event already
+ * holds replaces it with its latest version.
  */
 @Singleton
 class DesignImporter @Inject constructor(
@@ -33,10 +33,10 @@ class DesignImporter @Inject constructor(
     private val layouts: LayoutRepository,
     private val storage: EventStorage,
 ) {
-    suspend fun import(event: EventEntity, rawCode: String, exclusive: Boolean): Result<DesignImport> = withContext(Dispatchers.IO) {
+    suspend fun download(event: EventEntity, rawCode: String): Result<DesignImport> = withContext(Dispatchers.IO) {
         runCatching {
-            val code = normalizeCode(rawCode) ?: throw IllegalArgumentException("Un code de collage fait 6 lettres et chiffres.")
-            val server = server() ?: throw IllegalStateException("Renseigne d'abord le serveur Transat et la clé de la borne (onglet Paramètres).")
+            val code = normalizeCode(rawCode) ?: throw IllegalArgumentException("Code de collage invalide : $rawCode")
+            val server = server() ?: throw IllegalStateException(EventManager.NOT_CONFIGURED)
             val json = api.design(server, code).getOrElse { throw friendly(it) }
             val framesDir = storage.subfolder(event, EventStorage.FRAMES).also { it.mkdirs() }
             val written = mutableListOf<File>()
@@ -50,7 +50,7 @@ class DesignImporter @Inject constructor(
                     }.absolutePath
                 }
                 val updated = layouts.getForEvent(event.id).any { it.design?.code == code }
-                val (type, replaced) = layouts.applyDesign(event.id, design, exclusive)
+                val (type, replaced) = layouts.applyDesign(event.id, design)
                 replaced.forEach { File(it).delete() }
                 Log.i(TAG, "DesignImporter: $code r${design.revision} \"${design.name}\" -> $type (${design.layers.size} layers)")
                 DesignImport(type, design.name, design.photoLayers.mapNotNull { it.shot }.distinct().size, updated)
@@ -69,15 +69,12 @@ class DesignImporter @Inject constructor(
     }
 
     private fun friendly(t: Throwable): Throwable = when {
-        t is ApiException && t.code == 404 -> IOException("Aucun collage n'a ce code (ou il a été supprimé). Vérifie-le sur photobooth.transat.dev.")
+        t is ApiException && t.code == 404 -> IOException("Ce collage n'existe plus sur photobooth.transat.dev.")
         t is ApiException && t.code == 400 && t.message.orEmpty().contains("no photo") ->
             IOException("Ce collage n'a aucune photo : ajoute-en au moins une sur photobooth.transat.dev.")
         t is ApiException && t.code == 400 && t.message.orEmpty().contains("numbered") ->
             IOException("Il manque un numéro de photo dans ce collage : corrige-le sur photobooth.transat.dev.")
-        t is ApiException && t.code == 401 -> IOException("Le serveur refuse la clé de la borne : vérifie-la dans les paramètres.")
-        t is ApiException -> IOException("Le serveur Transat a répondu ${t.code}.")
-        t is IOException -> IOException("Serveur Transat injoignable : vérifie la connexion de la tablette.")
-        else -> t
+        else -> EventManager.friendly(t)
     }
 
     private suspend fun server(): TransatServer? {
@@ -142,7 +139,7 @@ class DesignImporter @Inject constructor(
             )
         }
 
-        /** Reads a code as typed: case, spaces and dashes do not matter. */
+        /** Reads a code (of an event or a collage) as typed: case, spaces and dashes do not matter. */
         fun normalizeCode(raw: String): String? {
             val code = raw.uppercase().filterNot { it.isWhitespace() || it == '-' }
             return code.takeIf { it.length == 6 && it.all { c -> c in ALPHABET } }

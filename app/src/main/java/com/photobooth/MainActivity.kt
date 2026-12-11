@@ -30,15 +30,15 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.photobooth.core.PhotoboothLog.TAG
 import com.photobooth.data.settings.AppSettings
-import com.photobooth.feature.admin.AdminIntent
 import com.photobooth.feature.admin.AdminScreen
-import com.photobooth.feature.admin.AdminTab
 import com.photobooth.feature.admin.AppSettingsScreen
 import com.photobooth.feature.admin.AdminViewModel
 import com.photobooth.feature.app.AppIntent
 import com.photobooth.feature.app.AppRoute
 import com.photobooth.feature.app.AppViewModel
+import com.photobooth.feature.app.DeleteEventDialog
 import com.photobooth.feature.app.EventPickerScreen
+import com.photobooth.feature.app.ImportCodeDialog
 import com.photobooth.feature.app.PinPadDialog
 import com.photobooth.feature.booth.BoothIntent
 import com.photobooth.feature.booth.BoothRoot
@@ -74,34 +74,34 @@ class MainActivity : ComponentActivity() {
                 Surface {
                     val app by appViewModel.state.collectAsStateWithLifecycle()
                     val events by appViewModel.eventList.collectAsStateWithLifecycle()
-                    val sync by appViewModel.syncState.collectAsStateWithLifecycle()
+                    val eventWork by appViewModel.eventWork.collectAsStateWithLifecycle()
                     when (app.route) {
-                        AppRoute.EVENT_PICKER -> EventPickerScreen(
-                            events,
-                            onPick = { appViewModel.onIntent(AppIntent.PickEvent(it)) },
-                            onCreate = { name, date -> appViewModel.onIntent(AppIntent.CreateEvent(name, date)) },
-                            onSettings = { appViewModel.onIntent(AppIntent.RequestSettings) },
-                            sync = sync,
-                            onSync = { appViewModel.onIntent(AppIntent.SyncEvents) },
-                            import = app.import,
-                            onImport = { appViewModel.onIntent(AppIntent.RequestCodeImport) },
-                            onImportCode = { appViewModel.onIntent(AppIntent.SubmitImportCode(it)) },
-                            onDismissImport = { appViewModel.onIntent(AppIntent.DismissCodeImport) },
-                        )
+                        AppRoute.EVENT_PICKER -> {
+                            EventPickerScreen(events, eventWork, app.import, appViewModel::onIntent)
+                            if (app.import.dialogVisible) {
+                                ImportCodeDialog(
+                                    app.import,
+                                    onSubmit = { appViewModel.onIntent(AppIntent.SubmitImportCode(it)) },
+                                    onDismiss = { appViewModel.onIntent(AppIntent.DismissCodeImport) },
+                                )
+                            }
+                            app.deletion?.let { check ->
+                                DeleteEventDialog(
+                                    check,
+                                    onConfirm = { appViewModel.onIntent(AppIntent.ConfirmDelete(it)) },
+                                    onDismiss = { appViewModel.onIntent(AppIntent.DismissDelete) },
+                                )
+                            }
+                        }
                         AppRoute.GUEST -> BoothRoot(boothViewModel, onAdminRequested = { appViewModel.onIntent(AppIntent.RequestAdmin) })
                         AppRoute.ADMIN -> {
                             LaunchedEffect(Unit) { boothViewModel.onIntent(BoothIntent.Abort) }
-                            LaunchedEffect(app.openEventSettings) {
-                                if (app.openEventSettings) {
-                                    adminViewModel.onIntent(AdminIntent.SelectTab(AdminTab.EVENT_SETTINGS))
-                                    appViewModel.onIntent(AppIntent.EventSettingsOpened)
-                                }
-                            }
                             BackHandler { appViewModel.onIntent(AppIntent.ExitAdmin) }
                             AdminScreen(
                                 adminViewModel,
                                 onExit = { appViewModel.onIntent(AppIntent.ExitAdmin) },
                                 onOpenSettings = { appViewModel.onIntent(AppIntent.OpenSettings) },
+                                onLeaveEvent = { appViewModel.onIntent(AppIntent.LeaveEvent) },
                             )
                         }
                         AppRoute.SETTINGS -> {

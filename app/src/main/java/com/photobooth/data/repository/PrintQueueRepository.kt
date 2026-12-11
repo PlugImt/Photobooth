@@ -86,4 +86,8 @@ class PrintQueueRepository @Inject constructor(
     fun observePrintTotals(): Flow<List<EventPrintTotal>> = dao.observePrintTotals()
 
     suspend fun totalPrinted(): Int = dao.totalPrinted()
+
+    suspend fun pendingForEvent(eventId: String): Int = dao.countPendingForEvent(eventId)
+
+    suspend fun printedForEvent(eventId: String): Int = dao.printedForEvent(eventId)
 }

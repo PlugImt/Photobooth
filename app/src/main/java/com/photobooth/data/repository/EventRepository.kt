@@ -37,6 +37,13 @@ class EventRepository @Inject constructor(
 
     suspend fun setActive(id: String) = dao.setActive(id)
 
+    /** No running event: the booth waits on the start screen until one is picked. */
+    suspend fun clearActive() = dao.deactivateAll()
+
+    suspend fun getById(id: String): EventEntity? = dao.getById(id)
+
+    suspend fun markSynced(id: String, at: Long) = dao.setLastSynced(id, at)
+
     suspend fun getByRemoteId(remoteId: Long): EventEntity? = dao.getByRemoteId(remoteId)
 
     /** Creates the event's folder tree under Pictures/Photobooth and the event itself. */

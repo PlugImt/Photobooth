@@ -32,11 +32,13 @@ class UploadContext(
     val layoutType: LayoutType,
     /** The event's id on the Transat server, which decides whether its pictures wait for an approval. */
     val remoteEventId: Long? = null,
+    /** The booth's own id of the event, so that it is not deleted while its pictures are still going up. */
+    val eventId: String? = null,
 ) {
     companion object {
         fun of(sessionId: String, event: EventEntity, layoutType: LayoutType) = UploadContext(
             sessionId, event.name, EventDates.format(event.eventDate.takeIf { it > 0 } ?: event.createdAt, "yyyy-MM-dd", Locale.US), layoutType,
-            event.remoteId,
+            event.remoteId, event.id,
         )
     }
 }
@@ -60,9 +62,10 @@ class UploadManager @Inject constructor(
         @Volatile var done = false
     }
 
-    private class Session {
+    private class Session(val eventId: String?) {
         val shots = HashMap<Int, Shot>()
         @Volatile var cancelled = false
+        @Volatile var publishing = false
     }
 
     private val lock = Any()
@@ -91,7 +94,7 @@ class UploadManager @Inject constructor(
     fun scheduleShot(ctx: UploadContext, number: Int, file: File) {
         val shot = Shot(number)
         val previous = synchronized(lock) {
-            val session = sessions.getOrPut(ctx.sessionId) { Session() }
+            val session = sessions.getOrPut(ctx.sessionId) { Session(ctx.eventId) }
             if (session.cancelled) return
             session.shots.put(number, shot)
         }
@@ -109,19 +112,33 @@ class UploadManager @Inject constructor(
      */
     suspend fun publish(ctx: UploadContext, collage: File, photoCount: Int, photos: List<File>): Result<String> = withContext(Dispatchers.IO) {
         val server = server() ?: return@withContext Result.failure(IOException("Serveur d'envoi non configuré"))
-        synchronized(lock) { sessions.getOrPut(ctx.sessionId) { Session() } }
+        val session = synchronized(lock) { sessions.getOrPut(ctx.sessionId) { Session(ctx.eventId) } }
+        session.publishing = true
+        try {
+            publishSession(server, ctx, collage, photoCount, photos)
+        } finally {
+            session.publishing = false
+        }
+    }
+
+    /** True while pictures of [eventId] are waiting to go up or going up. */
+    fun isBusyFor(eventId: String): Boolean = synchronized(lock) {
+        sessions.values.any { s -> s.eventId == eventId && !s.cancelled && (s.publishing || s.shots.values.any { it.job?.isActive == true }) }
+    }
+
+    private suspend fun publishSession(server: TransatServer, ctx: UploadContext, collage: File, photoCount: Int, photos: List<File>): Result<String> {
         if (!uploadUntilDone(ctx, UploadKind.COLLAGE, 0, collage)) {
-            return@withContext Result.failure(IOException("Envoi du collage impossible"))
+            return Result.failure(IOException("Envoi du collage impossible"))
         }
         val shots = synchronized(lock) { sessions[ctx.sessionId]?.shots?.values?.toList().orEmpty() }
         shots.forEach { it.job?.join() }
         for ((index, file) in photos.withIndex()) {
             val number = index + 1
             if (shots.none { it.number == number && it.done } && !uploadUntilDone(ctx, UploadKind.PHOTO, number, file)) {
-                return@withContext Result.failure(IOException("Envoi de la photo $number impossible"))
+                return Result.failure(IOException("Envoi de la photo $number impossible"))
             }
         }
-        retrying("finalize ${ctx.sessionId}") { api.finalize(server, ctx.sessionId, photoCount) }
+        return retrying("finalize ${ctx.sessionId}") { api.finalize(server, ctx.sessionId, photoCount) }
             ?.let { Result.success(it) }
             ?: Result.failure(IOException("Le serveur n'a pas renvoyé de lien"))
     }

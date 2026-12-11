@@ -6,7 +6,6 @@ import androidx.lifecycle.viewModelScope
 import com.photobooth.camera.UniversalCanonManager
 import com.photobooth.data.db.entity.EventEntity
 import com.photobooth.data.db.entity.EventLayoutConfigEntity
-import com.photobooth.data.frames.FrameStorage
 import com.photobooth.data.repository.EventRepository
 import com.photobooth.data.repository.LayoutRepository
 import com.photobooth.data.repository.PrintQueueRepository
@@ -23,14 +22,14 @@ import com.photobooth.render.DummyPhotos
 import com.photobooth.render.PhotoCompositorEngine
 import com.photobooth.render.PhotoDecoder
 import com.photobooth.render.PhotoSupplier
-import com.photobooth.feature.booth.frenchTitle
-import com.photobooth.share.FrameLinkState
-import com.photobooth.share.FrameReceiver
+import com.photobooth.feature.app.CodeImportState
+import com.photobooth.share.DeletionCheck
+import com.photobooth.share.EventManager
+import com.photobooth.share.EventManagerState
 import com.photobooth.share.UploadManager
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -59,19 +58,29 @@ class AdminViewModel @Inject constructor(
     private val settingsRepository: SettingsRepository,
     private val printQueue: PrintQueueRepository,
     private val storage: EventStorage,
-    private val frames: FrameStorage,
     private val compositor: PhotoCompositorEngine,
     private val diagnostics: HardwareDiagnostics,
     private val camera: UniversalCanonManager,
     private val printController: PrintController,
     private val dnp: DnpPrinterLink,
     private val uploads: UploadManager,
-    private val frameReceiver: FrameReceiver,
-    private val designImporter: com.photobooth.share.DesignImporter,
+    private val eventManager: EventManager,
 ) : ViewModel() {
 
-    private data class Local(val tab: AdminTab = AdminTab.DASHBOARD, val message: String? = null, val selfTest: SelfTestState = SelfTestState.Idle)
-    private data class Data(val rows: List<EventRow>, val active: EventEntity?, val layouts: List<EventLayoutConfigEntity>, val settings: AppSettings)
+    private data class Local(
+        val tab: AdminTab = AdminTab.DASHBOARD,
+        val message: String? = null,
+        val selfTest: SelfTestState = SelfTestState.Idle,
+        val import: CodeImportState = CodeImportState(),
+        val deletion: DeletionCheck? = null,
+    )
+    private data class Data(
+        val rows: List<EventRow>,
+        val active: EventEntity?,
+        val layouts: List<EventLayoutConfigEntity>,
+        val settings: AppSettings,
+        val eventWork: EventManagerState,
+    )
 
     private val local = MutableStateFlow(Local())
     private val refreshTick = MutableStateFlow(0)
@@ -96,8 +105,8 @@ class AdminViewModel @Inject constructor(
     }
 
     private val data: Flow<Data> =
-        combine(eventRows, events.observeActive(), activeLayouts, settingsRepository.settings) { rows, active, lay, s ->
-            Data(rows, active, lay, s)
+        combine(eventRows, events.observeActive(), activeLayouts, settingsRepository.settings, eventManager.state) { rows, active, lay, s, work ->
+            Data(rows, active, lay, s, work)
         }
 
     private val diagnosticsFlow: Flow<DiagnosticsSnapshot?> = flow {
@@ -117,15 +126,11 @@ class AdminViewModel @Inject constructor(
             printStatus = printStatus,
             dnp = dnpState,
             message = l.message,
+            eventWork = d.eventWork,
+            import = l.import,
+            deletion = l.deletion,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AdminUiState())
-
-    /** The QR code link where organisers send this event's frames, while it is shown. */
-    val frameLink: StateFlow<FrameLinkState> = frameReceiver.state
-    private var frameLinkJob: Job? = null
-
-    private val _designImport = MutableStateFlow<DesignImportState>(DesignImportState.Idle)
-    val designImport: StateFlow<DesignImportState> = _designImport
 
     fun onIntent(intent: AdminIntent) {
         when (intent) {
@@ -136,7 +141,6 @@ class AdminViewModel @Inject constructor(
             AdminIntent.RefreshEvents -> refreshTick.update { it + 1 }
             AdminIntent.DismissMessage -> local.update { it.copy(message = null) }
 
-            is AdminIntent.CreateEvent -> createEvent(intent.name, intent.dateUtc)
             is AdminIntent.SwitchEvent -> launch { events.setActive(intent.eventId) }
             is AdminIntent.UpdateActiveEvent -> launch { events.getActive()?.let { events.update(intent.transform(it)) } }
 
@@ -148,52 +152,26 @@ class AdminViewModel @Inject constructor(
                 }
             }
 
-            is AdminIntent.ToggleLayout -> withActiveEvent { layouts.setEnabled(it.id, intent.type, intent.enabled) }
-            is AdminIntent.ImportFrame -> importFrame(intent)
-            AdminIntent.OpenFrameLink -> if (frameLinkJob?.isActive != true) {
-                frameLinkJob = viewModelScope.launch {
-                    val event = events.getActive() ?: return@launch post("Create or select an event first")
-                    frameReceiver.run(event) { type -> post("Frame received and applied to ${type.frenchTitle()}") }
+            AdminIntent.OpenImport -> local.update { it.copy(import = CodeImportState(dialogVisible = true)) }
+            is AdminIntent.SubmitImportCode -> importCode(intent.code)
+            AdminIntent.DismissImport -> local.update { if (it.import.running) it else it.copy(import = CodeImportState()) }
+            is AdminIntent.RefreshEvent -> launch { eventManager.refresh(intent.eventId) }
+            AdminIntent.RefreshAll -> launch { eventManager.refreshAll() }
+            is AdminIntent.RequestDelete -> launch {
+                eventManager.deletionCheck(intent.eventId)?.let { check -> local.update { it.copy(deletion = check) } }
+            }
+            is AdminIntent.ConfirmDelete -> {
+                val target = local.value.deletion ?: return
+                local.update { it.copy(deletion = null) }
+                launch {
+                    eventManager.delete(target.eventId, intent.deleteGuestFiles)
+                    refreshTick.update { it + 1 }
                 }
             }
-            AdminIntent.CloseFrameLink -> {
-                frameLinkJob?.cancel()
-                frameReceiver.dismissFailure()
-            }
-            is AdminIntent.GenerateTestFrame -> generateTestFrame(intent.type)
-            is AdminIntent.RemoveFrame -> withActiveEvent { e ->
-                layouts.get(e.id, intent.type)?.let { frames.delete(it.customFramePngPath) }
-                layouts.setFramePath(e.id, intent.type, null)
-            }
-            is AdminIntent.SetCalibration ->
-                withActiveEvent { layouts.setCalibration(it.id, intent.type, intent.paddingPx, intent.offsetXPx, intent.offsetYPx) }
-            is AdminIntent.SetBackgroundColor -> withActiveEvent { layouts.setBackgroundColor(it.id, intent.type, intent.hex) }
-            is AdminIntent.ImportOverlay -> importOverlay(intent)
-            is AdminIntent.RemoveOverlay -> withActiveEvent { e ->
-                layouts.get(e.id, intent.type)?.let { frames.delete(it.overlayPngPath) }
-                layouts.setOverlayPath(e.id, intent.type, null)
-            }
-            is AdminIntent.SetSlotAdjustment -> withActiveEvent { layouts.setSlotAdjustment(it.id, intent.type, intent.adjustment) }
-            is AdminIntent.ResetSlotAdjustments -> withActiveEvent { layouts.clearSlotAdjustments(it.id, intent.type) }
-            is AdminIntent.ImportDesign -> if (_designImport.value != DesignImportState.Running) launch {
-                val event = events.getActive() ?: return@launch run { _designImport.value = DesignImportState.Failed("Crée ou choisis d'abord un événement.") }
-                _designImport.value = DesignImportState.Running
-                _designImport.value = designImporter.import(event, intent.code, intent.exclusive).fold(
-                    onSuccess = { r ->
-                        val photos = "${r.photoCount} photo${if (r.photoCount > 1) "s" else ""}"
-                        DesignImportState.Done(
-                            if (r.updated) "« ${r.name} » mis à jour ($photos)."
-                            else "« ${r.name} » ajouté à l'événement ($photos)" + if (intent.exclusive) ", seul collage proposé aux invités." else ".",
-                        )
-                    },
-                    onFailure = { DesignImportState.Failed(it.message ?: "Import impossible") },
-                )
-            }
-            is AdminIntent.RemoveDesign -> withActiveEvent { e ->
-                designImporter.remove(e, intent.type)
-                post("Collage retiré de l'événement")
-            }
-            AdminIntent.DismissDesignImport -> _designImport.value = DesignImportState.Idle
+            AdminIntent.DismissDelete -> local.update { it.copy(deletion = null) }
+            AdminIntent.DismissEventNotice -> eventManager.dismissNotice()
+
+            is AdminIntent.ToggleLayout -> withActiveEvent { layouts.setEnabled(it.id, intent.type, intent.enabled) }
 
             is AdminIntent.SetKioskMode -> launch { settingsRepository.setKioskMode(intent.enabled) }
             is AdminIntent.SetKeepScreenOn -> launch { settingsRepository.setKeepScreenOn(intent.enabled) }
@@ -242,8 +220,6 @@ class AdminViewModel @Inject constructor(
             compositor.render(config, widthPx.toFloat() / config.canvasWidthPx, { i, w, h -> DummyPhotos.create(i, w, h) }, showGuides)
         }
 
-    suspend fun frameSize(path: String): Pair<Int, Int>? = frames.sizeOf(path)
-
     // ---- Implementations ---------------------------------------------------------------------
 
     private fun launch(block: suspend () -> Unit) {
@@ -254,49 +230,17 @@ class AdminViewModel @Inject constructor(
 
     private fun post(message: String) = local.update { it.copy(message = message) }
 
-    private fun createEvent(name: String, dateUtc: Long) = launch {
-        val trimmed = name.trim()
-        if (trimmed.isEmpty()) return@launch post("Event name cannot be empty")
-        runCatching { events.createWithStorage(trimmed, dateUtc) }
-            .onSuccess {
-                refreshTick.update { n -> n + 1 }
-                local.update { l -> l.copy(tab = AdminTab.EVENT_SETTINGS) }
-                post("Event \"${it.name}\" created and activated")
-            }
-            .onFailure { post("Could not create event: ${it.message}") }
-    }
-
-    private fun importFrame(intent: AdminIntent.ImportFrame) = withActiveEvent { event ->
-        val config = layouts.get(event.id, intent.type) ?: return@withActiveEvent
-        frames.import(storage.subfolder(event, EventStorage.FRAMES), config, intent.uri)
-            .onSuccess { file ->
-                frames.delete(config.customFramePngPath)
-                layouts.setFramePath(event.id, intent.type, file.absolutePath)
-                post("Frame applied to ${intent.type.name}")
-            }
-            .onFailure { post("Frame import failed: ${it.message}") }
-    }
-
-    private fun importOverlay(intent: AdminIntent.ImportOverlay) = withActiveEvent { event ->
-        val config = layouts.get(event.id, intent.type) ?: return@withActiveEvent
-        frames.import(storage.subfolder(event, EventStorage.FRAMES), config, intent.uri, overlay = true)
-            .onSuccess { file ->
-                frames.delete(config.overlayPngPath)
-                layouts.setOverlayPath(event.id, intent.type, file.absolutePath)
-                post("Overlay applied to ${intent.type.name}")
-            }
-            .onFailure { post("Overlay import failed: ${it.message}") }
-    }
-
-    private fun generateTestFrame(type: com.photobooth.domain.model.LayoutType) = withActiveEvent { event ->
-        val config = layouts.get(event.id, type) ?: return@withActiveEvent
-        frames.generateTestFrame(storage.subfolder(event, EventStorage.FRAMES), config, event.name)
-            .onSuccess { file ->
-                frames.delete(config.customFramePngPath)
-                layouts.setFramePath(event.id, type, file.absolutePath)
-                post("Test frame generated for ${type.name}")
-            }
-            .onFailure { post("Test frame failed: ${it.message}") }
+    private fun importCode(code: String) {
+        if (local.value.import.running) return
+        local.update { it.copy(import = it.import.copy(running = true, error = null)) }
+        launch {
+            // From the admin panel the running event stays; the new one is picked in the list (or on the start screen).
+            eventManager.importByCode(code, activate = events.getActive() == null).fold(
+                onSuccess = { local.update { it.copy(import = CodeImportState()) } },
+                onFailure = { e -> local.update { it.copy(import = it.import.copy(running = false, error = e.message ?: "Import impossible.")) } },
+            )
+            refreshTick.update { it + 1 }
+        }
     }
 
     private fun printTestSheet(portrait: Boolean) = withActiveEvent { event ->

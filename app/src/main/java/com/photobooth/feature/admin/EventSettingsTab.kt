@@ -24,16 +24,22 @@ fun EventSettingsTab(state: AdminUiState, onIntent: (AdminIntent) -> Unit) {
         verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
         if (event == null) {
-            Text("No event is running. Choose or create one in the Events tab.", style = MaterialTheme.typography.bodyLarge)
+            Text("Aucun évènement en cours. Choisis-en un ou importe-le dans l'onglet Évènements.", style = MaterialTheme.typography.bodyLarge)
             return@Column
         }
         Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
             Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("Event: ${event.name}", style = MaterialTheme.typography.headlineSmall)
                 Text(
-                    "Everything on this page, and the layouts and frames of the next tab, applies to this event only.",
+                    "Everything on this page, and the collages of the next tab, applies to this event only.",
                     style = MaterialTheme.typography.bodyMedium,
                 )
+                if (event.remoteCode != null) {
+                    Text(
+                        "Ces réglages viennent de photobooth.transat.dev : « Mettre à jour » les remplace par ceux du site.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
             }
         }
         ActiveEventSettings(event, onIntent)

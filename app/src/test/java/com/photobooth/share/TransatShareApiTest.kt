@@ -24,6 +24,23 @@ class TransatShareApiTest {
         assertEquals(32, BoothCredential.parse("booth-1. $SECRET")?.secret?.size)
     }
 
+    /** Shaped like the server's answer to GET /photobooth/booth/events/code/:code. */
+    @Test
+    fun readsAnEventAndItsCollages() {
+        val event = RemoteEvent.parse(
+            org.json.JSONObject(
+                """{"id":42,"code":"ABCDEF","name":"Gala","date":"2026-12-24","photo_aspect":"RATIO_3_2","countdown_seconds":3,
+                   "max_prints_per_session":2,"allow_retakes":false,"digital_share":true,"attract_slideshow":false,
+                   "mirror_live_preview":true,"designs":[{"code":"PWWXHQ","name":"Cadre","revision":7},{"code":"QQQQQQ"}]}""",
+            ),
+        )
+        assertEquals(42L, event.id)
+        assertEquals("ABCDEF", event.code)
+        assertEquals(3, event.countdownSeconds)
+        assertEquals(false, event.allowRetakes)
+        assertEquals(listOf(RemoteDesign("PWWXHQ", "Cadre", 7), RemoteDesign("QQQQQQ", "", 1)), event.designs)
+    }
+
     private companion object {
         const val SECRET = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFG"
     }

@@ -28,12 +28,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.photobooth.feature.app.DeleteEventDialog
+import com.photobooth.feature.app.ImportCodeDialog
 
 @Composable
-fun AdminScreen(viewModel: AdminViewModel, onExit: () -> Unit, onOpenSettings: () -> Unit) {
+fun AdminScreen(viewModel: AdminViewModel, onExit: () -> Unit, onOpenSettings: () -> Unit, onLeaveEvent: () -> Unit) {
     val state = viewModel.state.collectAsStateWithLifecycle().value
-    val frameLink = viewModel.frameLink.collectAsStateWithLifecycle().value
-    val designImport = viewModel.designImport.collectAsStateWithLifecycle().value
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(state.message) {
         state.message?.let {
@@ -61,7 +61,10 @@ fun AdminScreen(viewModel: AdminViewModel, onExit: () -> Unit, onOpenSettings: (
                 }
                 OutlinedButton(onClick = onOpenSettings) { Text("App settings") }
                 Spacer(Modifier.width(12.dp))
-                Button(onClick = onExit) { Text("Exit to guest screen") }
+                // Back to the start screen with no running event: pick, import or delete events there.
+                OutlinedButton(onClick = onLeaveEvent) { Text(if (state.activeEvent != null) "Quitter l'évènement" else "Écran d'accueil") }
+                Spacer(Modifier.width(12.dp))
+                Button(onClick = onExit, enabled = state.activeEvent != null) { Text("Exit to guest screen") }
             }
             HorizontalDivider()
             val print = state.printStatus
@@ -97,10 +100,25 @@ fun AdminScreen(viewModel: AdminViewModel, onExit: () -> Unit, onOpenSettings: (
                         AdminTab.DASHBOARD -> DashboardTab(state, viewModel::onIntent)
                         AdminTab.EVENTS -> EventsTab(state, viewModel::onIntent)
                         AdminTab.EVENT_SETTINGS -> EventSettingsTab(state, viewModel::onIntent)
-                        AdminTab.LAYOUTS -> LayoutsTab(state, frameLink, designImport, viewModel::onIntent, viewModel::renderPreview, viewModel::frameSize)
+                        AdminTab.LAYOUTS -> LayoutsTab(state, viewModel::onIntent, viewModel::renderPreview)
                     }
                 }
             }
         }
+    }
+
+    if (state.import.dialogVisible) {
+        ImportCodeDialog(
+            state.import,
+            onSubmit = { viewModel.onIntent(AdminIntent.SubmitImportCode(it)) },
+            onDismiss = { viewModel.onIntent(AdminIntent.DismissImport) },
+        )
+    }
+    state.deletion?.let { check ->
+        DeleteEventDialog(
+            check,
+            onConfirm = { viewModel.onIntent(AdminIntent.ConfirmDelete(it)) },
+            onDismiss = { viewModel.onIntent(AdminIntent.DismissDelete) },
+        )
     }
 }

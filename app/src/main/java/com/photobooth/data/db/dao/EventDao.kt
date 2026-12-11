@@ -41,6 +41,9 @@ interface EventDao {
     @Query("SELECT * FROM events WHERE remoteId = :remoteId LIMIT 1")
     suspend fun getByRemoteId(remoteId: Long): EventEntity?
 
+    @Query("UPDATE events SET lastSyncedAt = :at WHERE id = :id")
+    suspend fun setLastSynced(id: String, at: Long)
+
     @Query("UPDATE events SET isActive = 0 WHERE isActive = 1")
     suspend fun deactivateAll()
 

@@ -1,6 +1,5 @@
 package com.photobooth.feature.admin
 
-import android.net.Uri
 import com.photobooth.data.db.entity.EventEntity
 import com.photobooth.data.db.entity.EventLayoutConfigEntity
 import com.photobooth.print.PrintStatus
@@ -9,12 +8,15 @@ import com.photobooth.data.settings.AppSettings
 import com.photobooth.diagnostics.DiagnosticsSnapshot
 import com.photobooth.domain.model.LayoutType
 import com.photobooth.domain.model.PhotoAspect
+import com.photobooth.feature.app.CodeImportState
+import com.photobooth.share.DeletionCheck
+import com.photobooth.share.EventManagerState
 
 enum class AdminTab(val title: String) {
     DASHBOARD("Dashboard"),
-    EVENTS("Events"),
+    EVENTS("Évènements"),
     EVENT_SETTINGS("Event settings"),
-    LAYOUTS("Layouts & frames"),
+    LAYOUTS("Collages"),
 }
 
 data class EventRow(
@@ -49,44 +51,36 @@ data class AdminUiState(
     val printStatus: PrintStatus = PrintStatus(),
     val dnp: DnpLinkState = DnpLinkState(),
     val message: String? = null,
+    /** Import, update and deletion of events (shared with the start screen). */
+    val eventWork: EventManagerState = EventManagerState(),
+    val import: CodeImportState = CodeImportState(),
+    /** Confirmation asked before an event leaves the tablet. */
+    val deletion: DeletionCheck? = null,
 )
-
-/** Import of a collage from photobooth.transat.dev, typed in the Layouts tab. */
-sealed interface DesignImportState {
-    data object Idle : DesignImportState
-    data object Running : DesignImportState
-    data class Done(val message: String) : DesignImportState
-    data class Failed(val message: String) : DesignImportState
-}
 
 sealed interface AdminIntent {
     data class SelectTab(val tab: AdminTab) : AdminIntent
     data object RefreshEvents : AdminIntent
     data object DismissMessage : AdminIntent
 
-    data class CreateEvent(val name: String, val dateUtc: Long) : AdminIntent
     data class SwitchEvent(val eventId: String) : AdminIntent
     data class UpdateActiveEvent(val transform: (EventEntity) -> EventEntity) : AdminIntent
     data class SetPhotoAspect(val aspect: PhotoAspect) : AdminIntent
 
+    /** Bring in an event from photobooth.transat.dev with its code. */
+    data object OpenImport : AdminIntent
+    data class SubmitImportCode(val code: String) : AdminIntent
+    data object DismissImport : AdminIntent
+    /** Take the website's latest version of one imported event, or of all of them. */
+    data class RefreshEvent(val eventId: String) : AdminIntent
+    data object RefreshAll : AdminIntent
+    data class RequestDelete(val eventId: String) : AdminIntent
+    data class ConfirmDelete(val deleteGuestFiles: Boolean) : AdminIntent
+    data object DismissDelete : AdminIntent
+    data object DismissEventNotice : AdminIntent
+
+    /** Offers a collage (or, in an event not imported with a code, a built-in layout) to the guests or not. */
     data class ToggleLayout(val type: LayoutType, val enabled: Boolean) : AdminIntent
-    data class ImportFrame(val type: LayoutType, val uri: Uri) : AdminIntent
-    /** Shows a QR code where the organisers send the event's frames from their phones. */
-    data object OpenFrameLink : AdminIntent
-    data object CloseFrameLink : AdminIntent
-    data class GenerateTestFrame(val type: LayoutType) : AdminIntent
-    data class RemoveFrame(val type: LayoutType) : AdminIntent
-    data class SetCalibration(val type: LayoutType, val paddingPx: Int, val offsetXPx: Int, val offsetYPx: Int) : AdminIntent
-    data class SetBackgroundColor(val type: LayoutType, val hex: String) : AdminIntent
-    /** PNG drawn over the photos of this layout. */
-    data class ImportOverlay(val type: LayoutType, val uri: Uri) : AdminIntent
-    data class RemoveOverlay(val type: LayoutType) : AdminIntent
-    data class SetSlotAdjustment(val type: LayoutType, val adjustment: com.photobooth.domain.model.SlotAdjustment) : AdminIntent
-    data class ResetSlotAdjustments(val type: LayoutType) : AdminIntent
-    /** Fetches the collage a code names (or its latest version) into the running event. */
-    data class ImportDesign(val code: String, val exclusive: Boolean) : AdminIntent
-    data class RemoveDesign(val type: LayoutType) : AdminIntent
-    data object DismissDesignImport : AdminIntent
 
     data class SetKioskMode(val enabled: Boolean) : AdminIntent
     data class SetKeepScreenOn(val enabled: Boolean) : AdminIntent

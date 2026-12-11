@@ -71,6 +71,35 @@ class EventStorage @Inject constructor(
         return jpegs(File(directoryOf(event), ORIGINALS)) + sessions.sumOf { jpegs(File(it, ORIGINALS)) }
     }
 
+    /**
+     * Guest pictures of any kind in the event folder (photos, montages, prints), the collage artwork in Frames and
+     * diagnostic TEST_ files aside.
+     */
+    fun countGuestFiles(event: EventEntity): Int {
+        val dir = directoryOf(event)
+        if (!dir.isDirectory) return 0
+        return dir.walkTopDown()
+            .onEnter { it == dir || it.parentFile != dir || it.name != FRAMES }
+            .count { f -> f.isFile && !f.name.startsWith(TEST_PREFIX) && f.extension.lowercase() in PHOTO_EXTENSIONS }
+    }
+
+    /**
+     * Removes an event's files from the tablet. With [keepGuestFiles], only the collage artwork (Frames) goes and the
+     * guests' pictures stay in the event folder; otherwise the whole folder goes.
+     */
+    fun deleteEventFiles(event: EventEntity, keepGuestFiles: Boolean): Boolean {
+        val dir = directoryOf(event)
+        if (!dir.exists()) return true
+        // Only ever an event folder of ours: <...>/Photobooth/<id>_<name>.
+        if (dir.parentFile?.name != ROOT_NAME || !dir.name.startsWith(event.id)) {
+            Log.w(TAG, "EventStorage: refusing to delete unexpected folder ${dir.absolutePath}")
+            return false
+        }
+        val ok = if (keepGuestFiles) File(dir, FRAMES).let { !it.exists() || it.deleteRecursively() } else dir.deleteRecursively()
+        Log.i(TAG, "EventStorage: deleted ${if (keepGuestFiles) "frames of" else ""} ${dir.absolutePath} ok=$ok")
+        return ok
+    }
+
     private fun uniqueDirectory(root: File, name: String): File {
         var candidate = File(root, name)
         var n = 2

@@ -46,6 +46,13 @@ interface PrintJobDao {
     @Query("SELECT eventId, COALESCE(SUM(copies), 0) AS total FROM print_jobs WHERE status = 'DONE' GROUP BY eventId")
     fun observePrintTotals(): Flow<List<EventPrintTotal>>
 
+    /** Prints of one event still waiting for (or on) the printer. */
+    @Query("SELECT COUNT(*) FROM print_jobs WHERE eventId = :eventId AND status IN ('QUEUED', 'PRINTING')")
+    suspend fun countPendingForEvent(eventId: String): Int
+
+    @Query("SELECT COALESCE(SUM(copies), 0) FROM print_jobs WHERE eventId = :eventId AND status = 'DONE'")
+    suspend fun printedForEvent(eventId: String): Int
+
     @Query("SELECT COALESCE(SUM(copies), 0) FROM print_jobs WHERE status = 'DONE'")
     suspend fun totalPrinted(): Int
 }

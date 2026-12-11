@@ -1,7 +1,6 @@
 package com.photobooth.data.seed
 
 import android.util.Log
-import com.photobooth.core.EventDates
 import com.photobooth.core.PhotoboothLog.TAG
 import com.photobooth.data.repository.EventRepository
 import com.photobooth.data.repository.LayoutRepository
@@ -16,7 +15,10 @@ import kotlinx.coroutines.withContext
 import javax.inject.Inject
 import javax.inject.Singleton
 
-/** First-run and every-launch DB bootstrap: default event, layout presets, crash recovery. */
+/**
+ * Every-launch DB bootstrap: layout presets, crash recovery. Events only come from photobooth.transat.dev (imported
+ * with their code), so none is created here, and none is forced to run: the start screen asks.
+ */
 @Singleton
 class DatabaseSeeder @Inject constructor(
     private val events: EventRepository,
@@ -30,12 +32,6 @@ class DatabaseSeeder @Inject constructor(
     suspend fun seedIfNeeded() = withContext(io) {
         Log.i(TAG, "DbSeeder: starting")
         settings.ensureDefaultPin()
-
-        if (events.count() == 0) {
-            val event = events.createWithStorage("Default Event", EventDates.todayUtc())
-            Log.i(TAG, "DbSeeder: created default event id=${event.id} storage=${event.storageDirectoryUri}")
-        }
-        if (events.getActive() == null) events.getAll().firstOrNull()?.let { events.setActive(it.id) }
 
         events.getAll().forEach { e ->
             if (!storage.ensureStructure(storage.directoryOf(e))) Log.w(TAG, "DbSeeder: event folder not writable: ${e.storageDirectoryUri}")
@@ -55,7 +51,11 @@ class DatabaseSeeder @Inject constructor(
     }
 
     private suspend fun verify() {
-        val active = events.getActive() ?: error("No active event after seeding")
+        val active = events.getActive()
+        if (active == null) {
+            Log.i(TAG, "DbSeeder: events=${events.count()}, none running")
+            return
+        }
         val configs = layouts.getForEvent(active.id)
         val problems = buildList {
             val builtIn = configs.count { !it.layoutType.isCustom }
