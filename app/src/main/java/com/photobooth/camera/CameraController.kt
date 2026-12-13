@@ -48,6 +48,13 @@ interface CameraController {
     /** Captures a full-resolution JPEG into [targetFile]; live view resumes automatically. */
     suspend fun captureHighResPhoto(targetFile: File): Result<File>
 
+    /**
+     * Live view is only produced while something shows it. When disabled the engine stays connected (so a session can
+     * start at once) but stops streaming: sensor off for the tablet camera, EVF off and a slow keep-alive for a DSLR.
+     * A capture still works while disabled.
+     */
+    fun setLiveViewEnabled(enabled: Boolean) {}
+
     /** Runs autofocus (and metering) ahead of the shutter so the shot itself is instant; failures are harmless. */
     suspend fun prepareCapture() {}
 

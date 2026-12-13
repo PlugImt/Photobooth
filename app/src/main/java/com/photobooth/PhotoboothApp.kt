@@ -19,6 +19,7 @@ class PhotoboothApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        com.photobooth.core.DiagnosticLog.init(this)
         appScope.launch {
             runCatching { seeder.seedIfNeeded() }
                 .onFailure { Log.e(TAG, "DbSeeder: FAILED", it) }

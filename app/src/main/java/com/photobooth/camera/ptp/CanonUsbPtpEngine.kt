@@ -12,6 +12,8 @@ import android.os.SystemClock
 import android.util.Log
 import com.photobooth.camera.CameraConnectionState
 import com.photobooth.camera.CameraController
+import com.photobooth.camera.CameraIssue
+import com.photobooth.camera.CameraSetupException
 import com.photobooth.camera.CameraDescriptor
 import com.photobooth.camera.CameraStrategy
 import com.photobooth.camera.FrameBitmapRing
@@ -34,6 +36,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -76,6 +79,8 @@ class CanonUsbPtpEngine(
     override val liveViewRotationDegrees: StateFlow<Int> = _rotation.asStateFlow()
 
     @Volatile private var liveViewPaused = false
+    private val liveViewWanted = MutableStateFlow(true)
+    private var evfOn = false
     @Volatile private var liveViewNeedsRestart = false
 
     private var connection: UsbDeviceConnection? = null
@@ -112,10 +117,11 @@ class CanonUsbPtpEngine(
                 val f = device.getInterface(i)
                 "#${f.id}[class=${f.interfaceClass} sub=${f.interfaceSubclass} proto=${f.interfaceProtocol} ep=${f.endpointCount}]"
             })
-        val conn = usbManager.openDevice(device) ?: throw IOException("openDevice failed (USB permission missing?)")
+        if (!usbManager.hasPermission(device)) throw CameraSetupException(CameraIssue.USB_PERMISSION, "No USB permission for ${device.deviceName}")
+        val conn = openDeviceWithRetry()
         connection = conn
-        val endpoints = findPtpEndpoints() ?: throw IOException("No PTP bulk interface on ${device.deviceName}")
-        if (!conn.claimInterface(endpoints.iface, true)) throw IOException("claimInterface failed")
+        val endpoints = findPtpEndpoints() ?: throw CameraSetupException(CameraIssue.NO_PTP, "No PTP bulk interface on ${device.deviceName}")
+        claimWithRetry(conn, endpoints.iface)
         claimedInterface = endpoints.iface
 
         val t = PtpTransport(conn, endpoints.bulkIn, endpoints.bulkOut)
@@ -136,7 +142,12 @@ class CanonUsbPtpEngine(
             t.recover(endpoints.iface.id)
             t.trace = true
             infoBuffer.reset()
-            t.executeOk(Ptp.OC_GET_DEVICE_INFO, sink = infoBuffer)
+            try {
+                t.executeOk(Ptp.OC_GET_DEVICE_INFO, sink = infoBuffer)
+            } catch (again: IOException) {
+                // Asleep (auto power off keeps the USB device listed on some bodies) or wedged by a previous host.
+                throw CameraSetupException(CameraIssue.NOT_RESPONDING, "Camera not answering GetDeviceInfo after reset: ${again.message}", again)
+            }
         }
         val info = PtpDeviceInfo.parse(infoBuffer.array, infoBuffer.size)
         deviceInfo = info
@@ -150,14 +161,24 @@ class CanonUsbPtpEngine(
             t.resetTransactionCounter()
             r = t.execute(Ptp.OC_OPEN_SESSION, intArrayOf(SESSION_ID))
         }
-        if (!r.isOk) throw PtpException(r.code, "OpenSession failed: 0x${r.code.toString(16)}")
+        if (!r.isOk) {
+            // A session left open by a crashed host that CloseSession could not end: a PTP reset usually does.
+            Log.w(TAG, "CanonUsbPtpEngine: OpenSession -> 0x${r.code.toString(16)}, resetting and retrying once")
+            t.recover(endpoints.iface.id)
+            r = t.execute(Ptp.OC_OPEN_SESSION, intArrayOf(SESSION_ID))
+            if (r.code == Ptp.RC_SESSION_ALREADY_OPEN) r = PtpResponse(Ptp.RC_OK, IntArray(0))
+        }
+        if (!r.isOk) throw CameraSetupException(CameraIssue.SESSION_FAILED, "OpenSession failed: 0x${r.code.toString(16)}", PtpException(r.code, "OpenSession"))
 
         isEos = CanonEos.OC_SET_REMOTE_MODE in info.operations
         if (isEos) {
-            t.executeOk(CanonEos.OC_SET_REMOTE_MODE, intArrayOf(1))
-            t.executeOk(CanonEos.OC_SET_EVENT_MODE, intArrayOf(1))
+            executeWhileBusy(CanonEos.OC_SET_REMOTE_MODE, intArrayOf(1))
+            executeWhileBusy(CanonEos.OC_SET_EVENT_MODE, intArrayOf(1))
             readEosEventsLocked()
             logCameraState("after connect")
+            val dial = eosPropValue(scratchBuffer.array, scratchBuffer.size, CanonEos.PROP_AE_MODE)
+            Log.i(TAG, "CanonUsbPtpEngine: mode dial (0xD105) = ${dial?.let { "0x" + it.toString(16) } ?: "unknown"}")
+            if (dial == CanonEos.AE_MODE_MOVIE) throw CameraSetupException(CameraIssue.MOVIE_MODE, "Mode dial on movie")
             runCatching { setEosProperty(CanonEos.PROP_CAPTURE_DESTINATION, CanonEos.CAPTURE_DEST_HOST) }
                 .onFailure { Log.w(TAG, "CanonUsbPtpEngine: capture destination not set: ${it.message}") }
             // Without this the body does not accept host-side storage and shoots into the void.
@@ -170,6 +191,41 @@ class CanonUsbPtpEngine(
         }
         val name = info.model.ifBlank { device.productName ?: "Canon camera" }
         return CameraDescriptor(name = name, strategy = CameraStrategy.USB_PTP)
+    }
+
+    private fun openDeviceWithRetry(): UsbDeviceConnection {
+        repeat(OPEN_ATTEMPTS) { attempt ->
+            usbManager.openDevice(device)?.let { return it }
+            Log.w(TAG, "CanonUsbPtpEngine: openDevice returned null (attempt ${attempt + 1}/$OPEN_ATTEMPTS)")
+            SystemClock.sleep(RETRY_PAUSE_MS)
+        }
+        if (!usbManager.hasPermission(device)) throw CameraSetupException(CameraIssue.USB_PERMISSION, "openDevice failed: permission lost")
+        throw CameraSetupException(CameraIssue.HELD_BY_OTHER_APP, "openDevice failed ${OPEN_ATTEMPTS}x (device held or resetting)")
+    }
+
+    /** Force-claims (detaches a kernel driver such as MTP); another app holding the interface makes every try fail. */
+    private fun claimWithRetry(conn: UsbDeviceConnection, iface: UsbInterface) {
+        repeat(CLAIM_ATTEMPTS) { attempt ->
+            if (conn.claimInterface(iface, true)) {
+                if (attempt > 0) Log.i(TAG, "CanonUsbPtpEngine: claimInterface succeeded on attempt ${attempt + 1}")
+                return
+            }
+            Log.w(TAG, "CanonUsbPtpEngine: claimInterface #${iface.id} failed (attempt ${attempt + 1}/$CLAIM_ATTEMPTS)")
+            SystemClock.sleep(RETRY_PAUSE_MS * (attempt + 1))
+        }
+        throw CameraSetupException(CameraIssue.HELD_BY_OTHER_APP, "claimInterface failed ${CLAIM_ATTEMPTS}x")
+    }
+
+    /** Runs a setup command, waiting while the body answers DeviceBusy (menu open, card being written...). */
+    private fun executeWhileBusy(op: Int, params: IntArray) {
+        val t = transport ?: throw IOException("Not connected")
+        repeat(BUSY_ATTEMPTS) {
+            val r = t.execute(op, params)
+            if (r.isOk) return
+            if (r.code != Ptp.RC_DEVICE_BUSY && r.code != CanonEos.RC_NOT_READY) throw PtpException(r.code, "PTP op 0x${op.toString(16)} failed: 0x${r.code.toString(16)}")
+            SystemClock.sleep(RETRY_PAUSE_MS)
+        }
+        throw CameraSetupException(CameraIssue.CAMERA_BUSY, "PTP op 0x${op.toString(16)} kept answering busy")
     }
 
     private class PtpEndpoints(val iface: UsbInterface, val bulkIn: UsbEndpoint, val bulkOut: UsbEndpoint)
@@ -200,6 +256,7 @@ class CanonUsbPtpEngine(
         try {
             setEosProperty(CanonEos.PROP_EVF_MODE, 1)
             setEosProperty(CanonEos.PROP_EVF_OUTPUT_DEVICE, CanonEos.EVF_OUTPUT_PC)
+            evfOn = true
             if (CanonEos.OC_INITIATE_VIEWFINDER in (deviceInfo?.operations ?: emptySet())) {
                 runCatching { t.execute(CanonEos.OC_INITIATE_VIEWFINDER) }
             }
@@ -221,6 +278,10 @@ class CanonUsbPtpEngine(
             while (isActive) {
                 if (liveViewPaused) {
                     delay(15)
+                    continue
+                }
+                if (!liveViewWanted.value) {
+                    if (!idleKeepAlive()) return@launch
                     continue
                 }
                 val span: FrameSpan? = try {
@@ -263,6 +324,43 @@ class CanonUsbPtpEngine(
                 ring.decode(frameBuffer.array, span.offset, span.length)?.let { _frames.tryEmit(it) }
             }
         }
+    }
+
+    /**
+     * Nobody watches: mirror/EVF off (the body's sensor and the USB link rest), and one GetEvent every few seconds so a
+     * camera that went away is noticed and the PTP session stays alive. Returns false when the link died.
+     */
+    private suspend fun idleKeepAlive(): Boolean {
+        try {
+            ptpLock.withLock {
+                if (evfOn) {
+                    runCatching { setEosProperty(CanonEos.PROP_EVF_OUTPUT_DEVICE, CanonEos.EVF_OUTPUT_OFF) }
+                        .onFailure { Log.w(TAG, "CanonUsbPtpEngine: EVF off: ${it.message}") }
+                    evfOn = false
+                    liveViewNeedsRestart = true
+                    Log.i(TAG, "CanonUsbPtpEngine: live view off (idle)")
+                }
+                if (!liveViewPaused) {
+                    readEosEventsLocked()
+                    // Canon's "keep device on": resets the body's auto power off timer while the booth waits.
+                    if (CanonEos.OC_KEEP_DEVICE_ON in deviceInfo?.operations.orEmpty()) transport?.execute(CanonEos.OC_KEEP_DEVICE_ON)
+                }
+            }
+        } catch (e: IOException) {
+            Log.e(TAG, "CanonUsbPtpEngine: camera lost while idle: ${e.message}")
+            _state.value = CameraConnectionState.Failed("USB I/O error while idle: ${e.message}")
+            return false
+        } catch (e: IllegalStateException) {
+            _state.value = CameraConnectionState.Failed("USB state failure while idle: ${e.message}")
+            return false
+        }
+        withTimeoutOrNull(IDLE_KEEPALIVE_MS) { liveViewWanted.first { it } }
+        return true
+    }
+
+    override fun setLiveViewEnabled(enabled: Boolean) {
+        if (liveViewWanted.value != enabled) Log.i(TAG, "CanonUsbPtpEngine: live view wanted=$enabled")
+        liveViewWanted.value = enabled
     }
 
     private fun fetchViewfinderFrameLocked(): FrameSpan? {
@@ -314,6 +412,11 @@ class CanonUsbPtpEngine(
                 }
             }.onFailure {
                 Log.w(TAG, "CanonUsbPtpEngine: capture failed after ${SystemClock.elapsedRealtime() - started} ms: ${it.javaClass.simpleName}: ${it.message}")
+            }.let { r ->
+                // Refused or never-announced shots are almost always focus (dark scene in AF), mode dial or battery.
+                val e = r.exceptionOrNull()
+                val refused = e is PtpException || e?.message?.startsWith("Timed out waiting") == true
+                if (refused && e != null) Result.failure(CameraSetupException(CameraIssue.SHUTTER_REFUSED, e.message ?: "shutter refused", e)) else r
             }
         }
     }
@@ -621,6 +724,11 @@ class CanonUsbPtpEngine(
 
     private companion object {
         const val SESSION_ID = 1
+        const val OPEN_ATTEMPTS = 3
+        const val CLAIM_ATTEMPTS = 4
+        const val BUSY_ATTEMPTS = 10
+        const val RETRY_PAUSE_MS = 300L
+        const val IDLE_KEEPALIVE_MS = 5_000L
         const val FULL_PRESS_NO_AF = 3
         const val HALF_PRESS = 1
         const val FULL_PRESS = 2

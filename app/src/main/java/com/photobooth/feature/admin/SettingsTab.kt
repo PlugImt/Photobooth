@@ -68,6 +68,7 @@ fun AppSettingsScreen(state: AdminUiState, onIntent: (AdminIntent) -> Unit, onBa
                 UploadServerCard(state, onIntent)
                 PrinterCard(state, onIntent)
                 KioskCard(state, onIntent)
+                HardwareJournalCard()
                 PinCard(onIntent)
             }
         }
@@ -128,6 +129,7 @@ private fun KioskCard(state: AdminUiState, onIntent: (AdminIntent) -> Unit) {
         SwitchRow("Hide system bars", "Immersive mode; swipe from an edge to reveal them briefly.", state.settings.hideSystemBars) {
             onIntent(AdminIntent.SetHideSystemBars(it))
         }
+        KioskLockdownSection(state.settings.kioskModeEnabled) { onIntent(AdminIntent.SetKioskMode(it)) }
     }
 }
 

@@ -28,6 +28,8 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -62,6 +64,7 @@ class CanonCcapiEngine(
     override val liveViewRotationDegrees: StateFlow<Int> = _rotation.asStateFlow()
 
     @Volatile private var liveViewPaused = false
+    private val liveViewWanted = MutableStateFlow(true)
     private val remoteContent = java.util.concurrent.ConcurrentHashMap<String, String>()
     @Volatile private var liveViewNeedsRestart = false
     private var liveViewJob: Job? = null
@@ -110,6 +113,19 @@ class CanonCcapiEngine(
                     delay(15)
                     continue
                 }
+                if (!liveViewWanted.value) {
+                    // Idle: no frame polling over Wi-Fi (radio can sleep); a cheap request every 10 s checks the camera.
+                    liveViewNeedsRestart = true
+                    if (withTimeoutOrNull(IDLE_CHECK_MS) { liveViewWanted.first { it } } == null) {
+                        val alive = runCatching { client.request("GET", client.resolve("deviceinformation"), readTimeoutMs = 2500).isSuccess }.getOrDefault(false)
+                        if (!alive && ++failures > IDLE_MAX_FAILURES) {
+                            _state.value = CameraConnectionState.Failed("CCAPI connection lost")
+                            return@launch
+                        }
+                        if (alive) failures = 0
+                    }
+                    continue
+                }
                 try {
                     if (liveViewNeedsRestart) {
                         liveViewNeedsRestart = false
@@ -135,6 +151,10 @@ class CanonCcapiEngine(
                 delay(60)
             }
         }
+    }
+
+    override fun setLiveViewEnabled(enabled: Boolean) {
+        liveViewWanted.value = enabled
     }
 
     override suspend fun captureHighResPhoto(targetFile: File): Result<File> = withContext(Dispatchers.IO) {
@@ -235,6 +255,8 @@ class CanonCcapiEngine(
     }
 
     private companion object {
+        const val IDLE_CHECK_MS = 10_000L
+        const val IDLE_MAX_FAILURES = 3
         const val LIVEVIEW_FLIP = "shooting/liveview/flip"
         const val SETTLE_MS = 60L
         const val SHUTTER_RETRIES = 12

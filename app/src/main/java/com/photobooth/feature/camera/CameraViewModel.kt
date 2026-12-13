@@ -9,7 +9,6 @@ import com.photobooth.camera.UniversalCanonManager
 import com.photobooth.data.repository.EventRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -36,21 +35,8 @@ class CameraViewModel @Inject constructor(
     init {
         viewModelScope.launch { manager.connectionState.collect { s -> _state.update { it.copy(connection = s) } } }
         viewModelScope.launch { manager.liveViewRotationDegrees.collect { r -> _state.update { it.copy(rotationDegrees = r) } } }
-        viewModelScope.launch {
-            var count = 0
-            val counter = launch { frames.collect { count++ } }
-            try {
-                while (true) {
-                    val t0 = SystemClock.elapsedRealtime()
-                    delay(1000)
-                    val fps = (count * 1000f / (SystemClock.elapsedRealtime() - t0)).toInt()
-                    count = 0
-                    _state.update { it.copy(fps = fps) }
-                }
-            } finally {
-                counter.cancel()
-            }
-        }
+        // Read from the manager: collecting the frames here would keep the live view running for nobody.
+        viewModelScope.launch { manager.fps.collect { f -> _state.update { it.copy(fps = f.toInt()) } } }
     }
 
     fun onIntent(intent: CameraIntent) {

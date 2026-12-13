@@ -18,6 +18,7 @@ import com.photobooth.camera.ccapi.CanonCcapiEngine
 import com.photobooth.camera.ccapi.CcapiDiscovery
 import com.photobooth.camera.ptp.CanonUsbPtpEngine
 import com.photobooth.camera.uvc.UvcPlusPtpEngine
+import com.photobooth.core.DiagnosticLog
 import com.photobooth.core.PhotoboothLog.TAG
 import com.photobooth.data.settings.SettingsRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -40,6 +41,8 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
@@ -92,6 +95,20 @@ class UniversalCanonManager @Inject constructor(
     private val _notice = MutableStateFlow<String?>(null)
     val notice: StateFlow<String?> = _notice.asStateFlow()
     @Volatile private var lastFailure: String? = null
+    @Volatile private var lastIssue: CameraIssue? = null
+    // An external camera was in use and went away (auto power off, flat battery, cable): said until one is back.
+    @Volatile private var externalLost = false
+    @Volatile private var lastScanSummary: String? = null
+    @Volatile private var lastCcapiScan = 0L
+
+    private val _fps = MutableStateFlow(0f)
+    /** Live view frames per second actually delivered (0 while nobody watches). */
+    val fps: StateFlow<Float> = _fps.asStateFlow()
+
+    // Live view runs only while a screen draws it (a collector of liveViewFrameFlow) or a session is about to need it.
+    private val prewarmUntil = MutableStateFlow(0L)
+    @Volatile private var liveViewDemand = false
+    private var demandJob: Job? = null
 
     @Volatile private var active: CameraController? = null
     @Volatile var forcedStrategy: CameraStrategy? = null
@@ -117,14 +134,14 @@ class UniversalCanonManager @Inject constructor(
                     device?.let { permissionResults[it.deviceName]?.complete(granted) }
                 }
                 UsbManager.ACTION_USB_DEVICE_ATTACHED -> {
-                    Log.i(TAG, "UniversalCanonManager: USB attached ${device?.describe()}")
+                    DiagnosticLog.event("UniversalCanonManager: USB attached ${device?.describe()}")
                     device?.let { deniedDevices.remove(it.deviceName) }
                     wake.trySend(Unit)
                     // The camera service lists a new USB camera a moment after the attach broadcast.
                     scope.launch { repeat(3) { delay(2_500); wake.trySend(Unit) } }
                 }
                 UsbManager.ACTION_USB_DEVICE_DETACHED -> {
-                    Log.i(TAG, "UniversalCanonManager: USB detached ${device?.describe()}")
+                    DiagnosticLog.event("UniversalCanonManager: USB detached ${device?.describe()}")
                     val current = active
                     if (device != null && current is UsbBackedCamera && current.usbDeviceName == device.deviceName) {
                         scope.launch { current.disconnect() }
@@ -156,13 +173,46 @@ class UniversalCanonManager @Inject constructor(
             }
             rateJob?.cancel()
             rateJob = scope.launch { reportStreamingRate() }
+            demandJob?.cancel()
+            demandJob = scope.launch { followLiveViewDemand() }
         }
+    }
+
+    /** Keeps live view on for [durationMs] even with nothing on screen yet (a session is starting). */
+    fun prewarmLiveView(durationMs: Long = PREWARM_MS) {
+        prewarmUntil.value = SystemClock.elapsedRealtime() + durationMs
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private suspend fun followLiveViewDemand() {
+        combine(_frames.subscriptionCount, prewarmUntil) { subscribers, until -> subscribers to until }
+            .mapLatest { (subscribers, until) ->
+                val left = until - SystemClock.elapsedRealtime()
+                if (subscribers > 0) return@mapLatest true
+                if (left > 0) {
+                    emitDemand(true)
+                    delay(left)
+                }
+                // Short linger so moving between screens of a session does not restart the stream.
+                delay(LIVE_VIEW_LINGER_MS)
+                false
+            }
+            .collect { emitDemand(it) }
+    }
+
+    private fun emitDemand(wanted: Boolean) {
+        if (liveViewDemand == wanted) return
+        liveViewDemand = wanted
+        Log.i(TAG, "UniversalCanonManager: live view ${if (wanted) "on" else "off (idle)"}")
+        active?.setLiveViewEnabled(wanted)
     }
 
     fun stop() {
         synchronized(lock) {
             supervisor?.cancel()
             rateJob?.cancel()
+            demandJob?.cancel()
+            liveViewDemand = false
             unregisterReceiver()
             Log.i(TAG, "UniversalCanonManager: stopping")
         }
@@ -204,7 +254,8 @@ class UniversalCanonManager @Inject constructor(
                 if (current == null) {
                     _state.value = CameraConnectionState.Connecting("Searching for cameras")
                     lastFailure = null
-                    current = connectBest(allowFallback = true)
+                    lastIssue = null
+                    current = connectBest(allowFallback = true, scanCcapi = true)
                     if (current == null) {
                         _state.value = CameraConnectionState.Failed("No camera available")
                         delay(RETRY_DELAY_MS)
@@ -214,13 +265,21 @@ class UniversalCanonManager @Inject constructor(
                 }
                 when (awaitTrigger(current)) {
                     Trigger.LOST -> {
-                        Log.w(TAG, "UniversalCanonManager: camera lost (${_activeStrategy.value}), reselecting")
+                        val strategy = _activeStrategy.value
+                        DiagnosticLog.event("UniversalCanonManager: camera lost ($strategy): ${current.connectionState.value}, reselecting")
+                        if (strategy != null && strategy != CameraStrategy.TABLET_CAMERA) {
+                            externalLost = true
+                            _notice.value = CameraIssue.LOST.action
+                        }
                         deactivate(current)
                         current = null
                     }
                     Trigger.WAKE, Trigger.TICK -> {
                         if (current is TabletCamera2Engine) {
-                            val better = connectBest(allowFallback = false)
+                            // USB listing is free; the CCAPI network probe (HTTP + SSDP multicast) keeps the Wi-Fi radio
+                            // awake, so it runs at most once a minute.
+                            val ccapiDue = SystemClock.elapsedRealtime() - lastCcapiScan > CCAPI_RESCAN_MS
+                            val better = connectBest(allowFallback = false, scanCcapi = ccapiDue)
                             if (better != null) {
                                 Log.i(TAG, "UniversalCanonManager: upgrading from tablet camera")
                                 val old = current
@@ -266,7 +325,12 @@ class UniversalCanonManager @Inject constructor(
         }
         val connected = engine.connectionState.value as? CameraConnectionState.Connected
         _activeStrategy.value = connected?.camera?.strategy
-        Log.i(TAG, "UniversalCanonManager: active = ${connected?.camera}")
+        if (connected != null && !connected.camera.isFallback) {
+            externalLost = false
+            _notice.value = null
+        }
+        engine.setLiveViewEnabled(liveViewDemand)
+        DiagnosticLog.event("UniversalCanonManager: active = ${connected?.camera} liveView=$liveViewDemand")
     }
 
     private suspend fun deactivate(engine: CameraController) {
@@ -280,14 +344,23 @@ class UniversalCanonManager @Inject constructor(
 
     // ---- Strategy selection ------------------------------------------------------------------
 
-    private suspend fun connectBest(allowFallback: Boolean): CameraController? {
-        _notice.value = null
+    private suspend fun connectBest(allowFallback: Boolean, scanCcapi: Boolean): CameraController? {
         val forced = forcedStrategy
         fun allowed(s: CameraStrategy) = forced == null || forced == s
 
         val canon = if (allowed(CameraStrategy.USB_PTP) || allowed(CameraStrategy.UVC_PLUS_PTP)) findCanonUsbDevice() else null
-        Log.i(TAG, "UniversalCanonManager: scan usb=${canon?.describe() ?: "none"} usbDevices=${usbManager.deviceList.values.joinToString { it.describe() }} externalCameras=${Camera2Source.externalCameraIds(context)} forced=$forced")
-        if (canon != null && ensureUsbPermission(canon)) {
+        val summary = "scan usb=${canon?.describe() ?: "none"} usbDevices=${usbManager.deviceList.values.joinToString { it.describe() }} externalCameras=${Camera2Source.externalCameraIds(context)} forced=$forced"
+        // The periodic rescan would repeat the same line every few seconds: only changes are worth a log line.
+        if (summary != lastScanSummary) {
+            lastScanSummary = summary
+            DiagnosticLog.event("UniversalCanonManager: $summary")
+        }
+        val permitted = canon != null && ensureUsbPermission(canon)
+        if (canon != null && !permitted) {
+            lastIssue = CameraIssue.USB_PERMISSION
+            lastFailure = "USB permission refused"
+        }
+        if (canon != null && permitted) {
             if (allowed(CameraStrategy.UVC_PLUS_PTP) && Camera2Source.hasExternalCamera(context)) {
                 tryConnect(UvcPlusPtpEngine(context, usbManager, canon), "UVC_PLUS_PTP")?.let { return it }
             }
@@ -296,10 +369,11 @@ class UniversalCanonManager @Inject constructor(
             }
         }
 
-        if (allowed(CameraStrategy.CCAPI)) {
+        if (allowed(CameraStrategy.CCAPI) && (scanCcapi || forced == CameraStrategy.CCAPI)) {
+            lastCcapiScan = SystemClock.elapsedRealtime()
             val saved = settings.settings.first()
             val endpoint = discovery.discover(saved.ccapiHost, saved.ccapiPort)
-            Log.i(TAG, "UniversalCanonManager: scan ccapi=${endpoint ?: "none"}")
+            if (endpoint != null) DiagnosticLog.event("UniversalCanonManager: scan ccapi=$endpoint") else Log.d(TAG, "UniversalCanonManager: scan ccapi=none")
             if (endpoint != null) {
                 val engine = CanonCcapiEngine(context, endpoint.host, endpoint.port)
                 tryConnect(engine, "CCAPI")?.let {
@@ -323,7 +397,8 @@ class UniversalCanonManager @Inject constructor(
             engine
         } else {
             lastFailure = result.exceptionOrNull()?.message
-            Log.w(TAG, "UniversalCanonManager: $label unavailable: $lastFailure")
+            issueOf(result.exceptionOrNull())?.let { lastIssue = it }
+            DiagnosticLog.event("UniversalCanonManager: $label unavailable: $lastFailure (issue=${issueOf(result.exceptionOrNull())})")
             runCatching { engine.disconnect() }
             null
         }
@@ -335,14 +410,17 @@ class UniversalCanonManager @Inject constructor(
     /** Only real stills are accepted, so a camera that exposes just a video stream is reported rather than used. */
     private fun diagnoseMissingCamera(canonWithPtp: UsbDevice?): String? {
         val devices = usbManager.deviceList.values
-        return when {
-            canonWithPtp != null -> "Appareil Canon détecté mais connexion photo impossible: ${lastFailure ?: "raison inconnue"}"
-            devices.any { it.vendorId == CANON_VENDOR_ID } ->
-                "Appareil Canon branché sans mode photo USB (PTP). Mettez-le en mode photo normal, pas en mode webcam."
+        val text = when {
+            canonWithPtp != null -> lastIssue?.action
+                ?: "Appareil Canon détecté mais connexion photo impossible : débranchez/rebranchez le câble, éteignez/rallumez l'appareil. (${lastFailure ?: "raison inconnue"})"
+            devices.any { it.vendorId == CANON_VENDOR_ID } -> CameraIssue.NO_PTP.action
             findUvcDevice() != null ->
                 "Un appareil en mode webcam est branché : il ne fournit qu'un flux vidéo, pas de vraie photo. Il est ignoré."
+            externalLost -> CameraIssue.LOST.action
             else -> null
         }
+        if (text != null && text != _notice.value) DiagnosticLog.event("UniversalCanonManager: diagnostic -> $text")
+        return text
     }
 
     private fun findUvcDevice(): UsbDevice? =
@@ -383,7 +461,15 @@ class UniversalCanonManager @Inject constructor(
             coroutineScope {
                 val forward = launch(start = CoroutineStart.UNDISPATCHED) { engine.shutterEvents.collect { _shutter.tryEmit(Unit) } }
                 try {
-                    engine.captureHighResPhoto(targetFile)
+                    engine.captureHighResPhoto(targetFile).also { r ->
+                        val issue = issueOf(r.exceptionOrNull())
+                        if (issue != null) {
+                            DiagnosticLog.event("UniversalCanonManager: capture failed: ${r.exceptionOrNull()?.message} -> $issue")
+                            _notice.value = issue.action
+                        } else if (r.isSuccess && _notice.value == CameraIssue.SHUTTER_REFUSED.action) {
+                            _notice.value = null
+                        }
+                    }
                 } finally {
                     forward.cancel()
                 }
@@ -409,6 +495,7 @@ class UniversalCanonManager @Inject constructor(
             val fps = (count - lastCount) * 1000f / (now - lastTime)
             lastCount = count
             lastTime = now
+            _fps.value = fps
             if (fps > 0f) Log.i(TAG, "UniversalCanonManager: streaming %.1f fps via %s".format(fps, _activeStrategy.value))
         }
     }
@@ -417,8 +504,11 @@ class UniversalCanonManager @Inject constructor(
         const val ACTION_USB_PERMISSION = "com.photobooth.USB_PERMISSION"
         const val CANON_VENDOR_ID = 0x04A9
         const val RESCAN_INTERVAL_MS = 10_000L
+        const val CCAPI_RESCAN_MS = 60_000L
+        const val LIVE_VIEW_LINGER_MS = 4_000L
+        const val PREWARM_MS = 20_000L
         const val RETRY_DELAY_MS = 3_000L
         const val PERMISSION_TIMEOUT_MS = 30_000L
-        const val FPS_LOG_INTERVAL_MS = 2_000L
+        const val FPS_LOG_INTERVAL_MS = 5_000L
     }
 }

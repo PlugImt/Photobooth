@@ -14,6 +14,8 @@ data class BoothUiState(
     val step: BoothStep = BoothStep.ATTRACT,
     val event: EventEntity? = null,
     val cameraReady: Boolean = false,
+    /** What the operator must do about the external camera (French), null when it works or none is expected. */
+    val cameraNotice: String? = null,
     val rotationDegrees: Int = 0,
     val slideshowEnabled: Boolean = true,
     val slideshow: List<File> = emptyList(),
