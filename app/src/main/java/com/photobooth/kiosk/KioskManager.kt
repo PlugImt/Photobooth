@@ -32,6 +32,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -91,6 +92,11 @@ class KioskManager @Inject constructor(
         }
         saved.edit().putBoolean(KEY_ACTIVE, true).apply()
         refresh(activity)
+        // The system reports the pinned/locked state a moment after startLockTask: read it again then.
+        scope.launch {
+            delay(LOCK_STATE_SETTLE_MS)
+            refresh(activity)
+        }
         DiagnosticLog.event("Kiosk: lockdown applied (deviceOwner=$owner) ${_status.value.checks.joinToString { "${it.label}=${it.ok}" }}")
     }
 
@@ -270,7 +276,7 @@ class KioskManager @Inject constructor(
                 add(KioskCheck("Bluetooth coupé", !on, if (on) (if (owner) "Restriction en cours d'application" else "À couper à la main (impossible sans propriétaire)") else "OK"))
             }
             val location = context.getSystemService(LocationManager::class.java)?.isLocationEnabled == true
-            add(KioskCheck("Localisation coupée", !location, if (location) (if (owner || canWriteSecure()) "Refusé par le système" else "À couper à la main, ou accorder WRITE_SECURE_SETTINGS") else "OK"))
+            add(KioskCheck("Localisation coupée", !location, if (location) (if (owner || canWriteSecure()) (if (saved.getBoolean(KEY_ACTIVE, false)) "Refusé par le système" else "Sera coupée à l'activation du kiosque") else "À couper à la main, ou accorder WRITE_SECURE_SETTINGS") else "OK"))
             add(KioskCheck("Synchronisation auto coupée", !ContentResolver.getMasterSyncAutomatically(), "Comptes : synchro en arrière-plan"))
             val haptic = Settings.System.getInt(context.contentResolver, Settings.System.HAPTIC_FEEDBACK_ENABLED, 1) == 1
             add(KioskCheck("Vibrations au toucher coupées", !haptic, if (haptic) "Coupées dans l'app ; système : accorder « modifier les paramètres système »" else "OK"))
@@ -300,6 +306,7 @@ class KioskManager @Inject constructor(
 
     companion object {
         private const val KEY_ACTIVE = "active"
+        private const val LOCK_STATE_SETTLE_MS = 1_000L
         private const val KEY_SYNC = "masterSync"
         private const val KEY_LOCATION = "ownerLocation"
         private const val NULL_MARK = "\u0000null"
