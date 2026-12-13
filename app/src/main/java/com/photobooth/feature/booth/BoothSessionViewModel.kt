@@ -84,6 +84,7 @@ class BoothSessionViewModel @Inject constructor(
         viewModelScope.launch {
             camera.connectionState.collect { s -> _state.update { it.copy(cameraReady = s is CameraConnectionState.Connected) } }
         }
+        viewModelScope.launch { camera.notice.collect { n -> _state.update { it.copy(cameraNotice = n) } } }
         viewModelScope.launch { camera.liveViewRotationDegrees.collect { r -> _state.update { it.copy(rotationDegrees = r) } } }
         viewModelScope.launch {
             printController.status.collect { st: PrintStatus -> _state.update { it.copy(printWaiting = st.needsAttention) } }
@@ -128,6 +129,8 @@ class BoothSessionViewModel @Inject constructor(
         if (s.step != BoothStep.ATTRACT) return
         val event = s.event ?: return post("Aucun événement actif")
         if (!s.cameraReady) return post("Caméra en cours d'initialisation…")
+        // Live view is off while the booth waits; start it now so it is streaming when the guest reaches the camera.
+        camera.prewarmLiveView()
         viewModelScope.launch {
             val enabled = layoutRepository.getForEvent(event.id).filter { it.isEnabled }
             if (enabled.isEmpty()) return@launch post("Aucune composition activée par l'administrateur")
@@ -444,6 +447,7 @@ class BoothSessionViewModel @Inject constructor(
             BoothUiState(
                 event = it.event,
                 cameraReady = it.cameraReady,
+                cameraNotice = it.cameraNotice,
                 rotationDegrees = it.rotationDegrees,
                 slideshowEnabled = it.slideshowEnabled,
                 printWaiting = it.printWaiting,

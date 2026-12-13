@@ -46,6 +46,9 @@ internal object CanonEos {
     const val PROP_EVF_OUTPUT_DEVICE = 0xD1B0
     const val PROP_EVF_MODE = 0xD1B3
     const val PROP_CAPTURE_DESTINATION = 0xD11C
+    /** Mode dial (AutoExposureMode); 0x14 is movie on the EOS bodies libgphoto2 documents. */
+    const val PROP_AE_MODE = 0xD105
+    const val AE_MODE_MOVIE = 0x14
 
     const val CAPTURE_DEST_HOST = 4
     const val EVF_OUTPUT_PC = 2
@@ -212,4 +215,18 @@ internal fun summarizeEosProps(data: ByteArray, length: Int): String {
         i += size
     }
     return out.joinToString(" ")
+}
+
+/** Value of [prop] in a GetEvent reply (PropValueChanged records), or null when the reply does not list it. */
+internal fun eosPropValue(data: ByteArray, length: Int, prop: Int): Int? {
+    var i = 0
+    var found: Int? = null
+    while (i + 8 <= length) {
+        val size = data.u32(i)
+        val type = data.u32(i + 4)
+        if (size < 8 || i + size > length || type == 0) break
+        if (type == 0xC189 && size >= 16 && data.u32(i + 8) == prop) found = data.u32(i + 12)
+        i += size
+    }
+    return found
 }

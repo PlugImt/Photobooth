@@ -62,6 +62,7 @@ class PrintController @Inject constructor(
     private val started = AtomicBoolean(false)
     private val wake = Channel<Unit>(Channel.CONFLATED)
     private val internal = MutableStateFlow(PrintStatus())
+    @Volatile private var blockedRetries = 0
 
     val status: StateFlow<PrintStatus> = combine(queue.observePending(), internal) { pending, i ->
         i.copy(pendingJobs = pending.size, pendingSheets = pending.sumOf { it.copiesRemaining }, jobs = pending)
@@ -83,11 +84,13 @@ class PrintController @Inject constructor(
         val sheets = requestedCopies
         val id = queue.enqueue(eventId, sessionId, file.absolutePath, sheets, layoutType, PrintFinish.GLOSSY)
         Log.i(TAG, "PrintController: job $id queued sheets=$sheets (requested=$requestedCopies $layoutType)")
+        blockedRetries = 0
         wake.trySend(Unit)
         return id
     }
 
     fun kick() {
+        blockedRetries = 0
         wake.trySend(Unit)
     }
 
@@ -168,6 +171,7 @@ class PrintController @Inject constructor(
         }
         return when (result) {
             PrintResult.Success -> {
+                blockedRetries = 0
                 queue.markDone(latest)
                 Log.i(TAG, "PrintController: job ${job.id} done (${job.copies} sheet(s))")
                 0
@@ -190,7 +194,10 @@ class PrintController @Inject constructor(
         if (job.lastError != reason || job.status != com.photobooth.data.db.entity.PrintJobStatus.QUEUED) queue.markWaiting(job, reason)
         if (internal.value.message != reason) Log.w(TAG, "PrintController: waiting - $reason")
         internal.value = PrintStatus(PrintState.BLOCKED, message = reason)
-        return RETRY_MS
+        // Printer missing or out of paper for a while: look less and less often (a new job, a settings change or the
+        // app coming to the front wakes the worker at once).
+        blockedRetries++
+        return (RETRY_MS shl minOf(blockedRetries - 1, 3)).coerceAtMost(MAX_RETRY_MS)
     }
 
     /** Keeps the printer's paper count and status fresh for the admin panel while the USB printer is selected. */
@@ -210,8 +217,9 @@ class PrintController @Inject constructor(
 
     companion object {
         private const val IDLE_POLL_MS = 15_000L
-        private const val PAPER_POLL_MS = 10_000L
+        private const val PAPER_POLL_MS = 30_000L
         private const val RETRY_MS = 5_000L
+        private const val MAX_RETRY_MS = 40_000L
         private const val DRY_RUN_MS = 700L
         private const val MAX_ATTEMPTS = 5
     }

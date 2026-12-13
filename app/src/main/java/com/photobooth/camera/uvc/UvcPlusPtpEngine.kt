@@ -74,6 +74,27 @@ class UvcPlusPtpEngine(
         }
     }
 
+    private val sourceLock = kotlinx.coroutines.sync.Mutex()
+    @Volatile private var sourceOpen = true
+
+    /** The HDMI card is only read while the live view is on screen; the shutter goes through PTP either way. */
+    override fun setLiveViewEnabled(enabled: Boolean) {
+        scope.launch {
+            sourceLock.lock()
+            try {
+                if (enabled && !sourceOpen && _state.value is CameraConnectionState.Connected) {
+                    runCatching { source.open() }.onSuccess { sourceOpen = true }
+                        .onFailure { _state.value = CameraConnectionState.Failed(it.message ?: "HDMI capture lost") }
+                } else if (!enabled && sourceOpen) {
+                    source.close()
+                    sourceOpen = false
+                }
+            } finally {
+                sourceLock.unlock()
+            }
+        }
+    }
+
     override suspend fun captureHighResPhoto(targetFile: File): Result<File> = ptp.captureHighResPhoto(targetFile)
 
     override suspend fun prepareCapture() = ptp.prepareCapture()

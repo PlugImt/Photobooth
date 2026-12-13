@@ -1,13 +1,8 @@
 package com.photobooth.feature.booth
 
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -116,10 +111,12 @@ fun BoothTheme(content: @Composable () -> Unit) = MaterialTheme(colorScheme = Bo
 /** Slow drifting glows behind every guest screen: enough life to feel dynamic, never bright. */
 @Composable
 fun AmbientBackdrop(modifier: Modifier = Modifier) {
-    val t = rememberInfiniteTransition(label = "ambient")
-    val a by t.animateFloat(0f, 1f, infiniteRepeatable(tween(19_000, easing = LinearEasing), RepeatMode.Reverse), label = "a")
-    val b by t.animateFloat(0f, 1f, infiniteRepeatable(tween(27_000, easing = LinearEasing), RepeatMode.Reverse), label = "b")
+    // A 19 s drift needs no more than 8 frames a second (it used to redraw the whole screen at the display rate).
+    val clock = rememberAnimationClock(fps = 8)
     Canvas(modifier.background(BoothColors.Background)) {
+        val t = clock.value
+        val a = pingPong(t, 19_000)
+        val b = pingPong(t, 27_000)
         val r = size.maxDimension * 0.62f
         drawRect(
             Brush.radialGradient(

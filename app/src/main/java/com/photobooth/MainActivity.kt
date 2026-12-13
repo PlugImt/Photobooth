@@ -46,6 +46,8 @@ import com.photobooth.feature.booth.BoothTheme
 import com.photobooth.feature.booth.BoothSessionViewModel
 import com.photobooth.feature.camera.CameraIntent
 import com.photobooth.feature.camera.CameraViewModel
+import com.photobooth.data.settings.SettingsRepository
+import com.photobooth.kiosk.KioskManager
 import com.photobooth.print.PrintController
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.launch
@@ -59,6 +61,8 @@ class MainActivity : ComponentActivity() {
     private val boothViewModel: BoothSessionViewModel by viewModels()
 
     @Inject lateinit var printController: PrintController
+    @Inject lateinit var kiosk: KioskManager
+    @Inject lateinit var settingsRepository: SettingsRepository
 
     private var appliedSettings = AppSettings()
 
@@ -69,6 +73,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        preferLowRefreshRate()
         setContent {
             BoothTheme {
                 Surface {
@@ -124,7 +129,12 @@ class MainActivity : ComponentActivity() {
 
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
-                appViewModel.settings.collect { applyDisplaySettings(it) }
+                // The repository, not the view model's StateFlow: its initial defaults (kiosk on) would pin the app
+                // for a moment before the stored settings arrive.
+                settingsRepository.settings.collect {
+                    settingsLoaded = true
+                    applyDisplaySettings(it)
+                }
             }
         }
     }
@@ -135,7 +145,7 @@ class MainActivity : ComponentActivity() {
             val plugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0
             if (plugged != charging) {
                 charging = plugged
-                applyDisplaySettings(appliedSettings)
+                if (settingsLoaded) applyDisplaySettings(appliedSettings)
             }
         }
     }
@@ -163,7 +173,26 @@ class MainActivity : ComponentActivity() {
     // Bars reappear after dialogs or the keyboard; re-assert the immersive state.
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) applyDisplaySettings(appliedSettings)
+        // Not before the stored settings arrive: the defaults would pin the app (kiosk on) for a moment.
+        if (hasFocus && settingsLoaded) applyDisplaySettings(appliedSettings)
+    }
+
+    private var kioskApplied = false
+    private var settingsLoaded = false
+
+    /**
+     * The panel runs up to 144 Hz and Android raises the rate while anything animates. The booth's animations are
+     * throttled to 8-24 fps, so 60 Hz is plenty and saves panel and GPU power.
+     */
+    private fun preferLowRefreshRate() {
+        @Suppress("DEPRECATION")
+        val display = windowManager.defaultDisplay ?: return
+        val current = display.mode
+        val mode = display.supportedModes
+            .filter { it.physicalWidth == current.physicalWidth && it.physicalHeight == current.physicalHeight && it.refreshRate >= 59f }
+            .minByOrNull { it.refreshRate } ?: return
+        window.attributes = window.attributes.apply { preferredDisplayModeId = mode.modeId }
+        Log.i(TAG, "MainActivity: preferred display mode ${mode.modeId} (${mode.refreshRate} Hz)")
     }
 
     private fun applyDisplaySettings(settings: AppSettings) {
@@ -184,11 +213,15 @@ class MainActivity : ComponentActivity() {
             controller.show(WindowInsetsCompat.Type.systemBars())
         }
 
+        // Lockdown (device owner kiosk or pinning, radios and sync off) and its full undo when kiosk mode is turned off.
         val locked = getSystemService(ActivityManager::class.java).lockTaskModeState != ActivityManager.LOCK_TASK_MODE_NONE
-        runCatching {
-            if (settings.kioskModeEnabled && !locked) startLockTask()
-            else if (!settings.kioskModeEnabled && locked) stopLockTask()
-        }.onFailure { Log.w(TAG, "MainActivity: lock task change failed: ${it.message}") }
+        if (settings.kioskModeEnabled && (!locked || !kioskApplied)) {
+            kiosk.enterLockdown(this)
+            kioskApplied = true
+        } else if (!settings.kioskModeEnabled && (locked || kiosk.status.value.lockdownActive || kioskApplied)) {
+            kiosk.exitLockdown(this)
+            kioskApplied = false
+        }
         Log.i(TAG, "MainActivity: display keepAwake=$keepAwake (charging=$charging) hideBars=${settings.hideSystemBars} kiosk=${settings.kioskModeEnabled}")
     }
 }

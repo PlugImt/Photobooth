@@ -2,15 +2,9 @@ package com.photobooth.feature.booth
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -69,9 +63,9 @@ fun GradientText(text: String, fontSize: TextUnit, modifier: Modifier = Modifier
 /** Two rings that expand and fade around a call to action. */
 @Composable
 fun PulseRings(modifier: Modifier = Modifier, color: Color = BoothColors.Accent, periodMs: Int = 2_400) {
-    val t = rememberInfiniteTransition(label = "rings")
-    val phase by t.animateFloat(0f, 1f, infiniteRepeatable(tween(periodMs, easing = LinearEasing), RepeatMode.Restart), label = "phase")
+    val clock = rememberAnimationClock(fps = 24)
     Canvas(modifier) {
+        val phase = sawtooth(clock.value, periodMs)
         val base = size.minDimension / 2f
         for (i in 0..1) {
             val p = (phase + i * 0.5f) % 1f
@@ -82,9 +76,9 @@ fun PulseRings(modifier: Modifier = Modifier, color: Color = BoothColors.Accent,
 
 /** Outlines that grow out of a pill-shaped control and fade, inviting the tap. */
 fun Modifier.pulseOutline(color: Color = BoothColors.Blue, reach: Dp = 34.dp, periodMs: Int = 2_600): Modifier = composed {
-    val t = rememberInfiniteTransition(label = "outline")
-    val phase by t.animateFloat(0f, 1f, infiniteRepeatable(tween(periodMs, easing = LinearEasing), RepeatMode.Restart), label = "phase")
+    val clock = rememberAnimationClock(fps = 20)
     drawBehind {
+        val phase = sawtooth(clock.value, periodMs)
         for (i in 0..1) {
             val p = (phase + i * 0.5f) % 1f
             val d = reach.toPx() * p
@@ -99,10 +93,7 @@ fun Modifier.pulseOutline(color: Color = BoothColors.Blue, reach: Dp = 34.dp, pe
 /** Camera shutter: a pale ring around the accent disc, with rings pulsing outwards to invite the tap. */
 @Composable
 fun ShutterButton(onClick: () -> Unit, modifier: Modifier = Modifier, size: Dp = 144.dp) {
-    val breathe = rememberInfiniteTransition(label = "shutter")
-    val scale by breathe.animateFloat(
-        1f, 1.05f, infiniteRepeatable(tween(1_200, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "scale",
-    )
+    val clock = rememberAnimationClock(fps = 24)
     Box(modifier.size(size * 1.6f), contentAlignment = Alignment.Center) {
         PulseRings(Modifier.fillMaxSize())
         Box(
@@ -112,6 +103,7 @@ fun ShutterButton(onClick: () -> Unit, modifier: Modifier = Modifier, size: Dp =
             Canvas(Modifier.fillMaxSize()) {
                 val ring = this.size.minDimension * 0.045f
                 drawCircle(BoothColors.OnDark, radius = this.size.minDimension / 2f - ring / 2f, style = Stroke(ring))
+                val scale = 1f + 0.05f * FastOutSlowInEasing.transform(pingPong(clock.value, 1_200))
                 drawCircle(BoothColors.AccentBrush, radius = (this.size.minDimension / 2f - ring * 2.4f) * scale / 1.05f)
             }
         }

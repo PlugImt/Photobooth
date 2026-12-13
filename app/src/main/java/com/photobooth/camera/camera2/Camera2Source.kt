@@ -93,6 +93,7 @@ internal class Camera2Source(
 
     @SuppressLint("MissingPermission")
     suspend fun open(): OpenResult {
+        closed = false // reopened after an idle close
         val id = explicitCameraId ?: pickCameraId(cameraManager, selector) ?: throw IOException("No ${selector.name} camera available")
         val characteristics = cameraManager.getCameraCharacteristics(id)
         sensorOrientation = characteristics.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0
@@ -154,6 +155,12 @@ internal class Camera2Source(
         }
         builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
         builder.set(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_AUTO)
+        // Every preview frame is converted to JPEG and decoded again on the CPU: 24 fps looks as smooth on the booth
+        // screen as 30 and costs a fifth less.
+        c.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
+            ?.filter { it.upper <= MAX_PREVIEW_FPS }
+            ?.maxWithOrNull(compareBy({ it.upper }, { it.lower }))
+            ?.let { builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) }
     }
 
     /** Same aspect as the still so the 19:9 preview viewport covers exactly the area the capture is cropped to. */
@@ -436,6 +443,7 @@ internal class Camera2Source(
         private const val STILL_JPEG_QUALITY = 95
         private const val STILL_TIMEOUT_MS = 8_000L
         private const val PREPARE_TIMEOUT_MS = 2_500L
+        private const val MAX_PREVIEW_FPS = 24
 
         fun hasExternalCamera(context: Context): Boolean {
             val cm = context.getSystemService(CameraManager::class.java)

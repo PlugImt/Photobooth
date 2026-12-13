@@ -16,7 +16,17 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
+import android.os.SystemClock
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -39,7 +49,28 @@ fun BoothRoot(viewModel: BoothSessionViewModel, onAdminRequested: () -> Unit) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val send = viewModel::onIntent
 
-    BoothTheme { Box(Modifier.fillMaxSize()) {
+    // Sleep mode: the welcome screen left untouched dims the backlight and freezes every animation; any touch wakes it.
+    var lastTouch by remember { mutableLongStateOf(SystemClock.uptimeMillis()) }
+    var asleep by remember { mutableStateOf(false) }
+    LaunchedEffect(state.step, lastTouch) {
+        asleep = false
+        if (state.step == BoothStep.ATTRACT) {
+            delay(ECO_AFTER_MS)
+            asleep = true
+        }
+    }
+    DimScreen(asleep)
+
+    BoothTheme { CompositionLocalProvider(LocalAnimationsRunning provides !asleep) { ProvideBoothClock { Box(
+        Modifier.fillMaxSize().pointerInput(Unit) {
+            awaitPointerEventScope {
+                while (true) {
+                    awaitPointerEvent(PointerEventPass.Initial)
+                    lastTouch = SystemClock.uptimeMillis()
+                }
+            }
+        },
+    ) {
         AmbientBackdrop(Modifier.fillMaxSize())
         AnimatedContent(
             targetState = state.step.screen(),
@@ -76,5 +107,5 @@ fun BoothRoot(viewModel: BoothSessionViewModel, onAdminRequested: () -> Unit) {
                     .background(BoothColors.Retake.copy(alpha = 0.7f), CircleShape),
             )
         }
-    } }
+    } } } }
 }
